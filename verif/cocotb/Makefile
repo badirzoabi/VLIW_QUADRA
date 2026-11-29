@@ -1,11 +1,37 @@
 # QUADRA cocotb Makefile.
 #
 # Default run uses the throwaway self-check stub (verif/stub/quadra_stub.sv --
-# NOT the real RTL, see that file's header comment). Once the Chip Designer's
-# real RTL exists, point VERILOG_SOURCES at it instead, e.g.:
+# NOT the real RTL, see that file's header comment).
 #
-#   make MODULE=test_branch_flush \
-#        VERILOG_SOURCES="$(abspath ../../rtl/quadra_top.sv)"
+# To run against the real Chip Designer RTL instead, point TOPLEVEL and
+# VERILOG_SOURCES at the adapter under verif/adapter/ -- NOT at
+# rtl/quadra_top.sv directly, which only exposes clk/rst_n (its instruction/
+# data memories are self-contained internally, with no port-level interface
+# for cocotb to drive). The adapter wires the real per-stage modules
+# (quadra_if/id/regfile/ex/wb, unmodified) to the same port list this
+# Makefile's default stub already uses -- see verif/adapter/quadra_top_adapter.sv's
+# header for the two documented deviations (MEM in particular: quadra_mem.sv
+# itself is not instantiated, since it has no memory port to redirect either --
+# see LOG.md):
+#
+#   make MODULE=test_branch_flush TOPLEVEL=quadra_top_adapter \
+#        VERILOG_SOURCES="$(abspath ../../rtl/quadra_pkg.sv) \
+#                          $(abspath ../../rtl/quadra_if.sv) \
+#                          $(abspath ../../rtl/quadra_id.sv) \
+#                          $(abspath ../../rtl/quadra_regfile.sv) \
+#                          $(abspath ../../rtl/quadra_ex.sv) \
+#                          $(abspath ../../rtl/quadra_wb.sv) \
+#                          $(abspath ../adapter/quadra_top_adapter.sv)"
+#
+# KNOWN ENVIRONMENT ISSUE: this repo's own path contains " - " (the OneDrive
+# folder name), and GNU Make/cocotb's generated Verilator command line splits
+# unquoted paths on spaces, which turns that into a bogus "-" target
+# ("No rule to make target '-'"). Confirmed on cocotb 1.9.2 + Verilator 5.020.
+# Workaround: copy (not symlink -- Make resolves symlinks back to the real,
+# space-containing path) rtl/ and verif/ to a space-free path before running
+# cocotb from it, e.g. in WSL: `cp -r rtl verif ~/qproj_build/` and run make
+# from there. This is a toolchain/path limitation, not a code issue -- see
+# LOG.md.
 #
 # Usage:
 #   make MODULE=test_if

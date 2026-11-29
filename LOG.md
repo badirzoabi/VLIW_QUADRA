@@ -114,7 +114,7 @@ both gets a short entry here plus the full writeup there.
   — both long superseded. Replaced with the current 4-wide positional slot
   binding and the actual RTL/testbench/baseline-comparison verification setup.
   Committed and pushed.
-- **[ISSUE] (open)** Checked how to run `verif/`'s testbenches against the
+- **[ISSUE] (resolved)** Checked how to run `verif/`'s testbenches against the
   real RTL and found a genuine integration gap: `verif/DUT_INTERFACE.md`
   (written blind from `SPEC.md` before any RTL existed) assumes `quadra_top`
   exposes `if_addr`/`if_data`, 4× `dmem_*`, and `dbg_*` ports for cocotb to
@@ -122,9 +122,62 @@ both gets a short entry here plus the full writeup there.
   `rst_n`, with its own self-contained instruction/data memory wired inside
   (loaded via `$readmemh`). As-is, `make MODULE=... VERILOG_SOURCES=.../rtl/quadra_top.sv`
   has nothing for cocotb to drive stimulus through or observe results on.
-  Not yet resolved — options are (a) a thin adapter wrapper exposing the
-  assumed ports by tapping the internal memory, or (b) deferring to Phase 3
-  triage for the Chip Designer and Verification agent to reconcile directly.
-  Awaiting a decision.
+- **[CHANGE]** Built `verif/adapter/quadra_top_adapter.sv`: a thin wrapper
+  instantiating the real `quadra_if`/`quadra_id`/`quadra_regfile`/`quadra_ex`/
+  `quadra_wb` modules unmodified (same wiring as `rtl/quadra_top.sv`) behind
+  the exact port list `verif/stub/quadra_stub.sv` already uses, so none of
+  the existing cocotb tests need to change. Two documented deviations, both
+  forced by `rtl/quadra_top.sv`'s self-contained-memory design rather than
+  chosen by the adapter: (1) IF's `if_addr`/`if_data` are routed as real
+  ports with zero semantic change, since `quadra_if.sv` already left memory
+  to the integrator; (2) `quadra_mem.sv` itself is **not instantiated** — it
+  has its own internal byte array with no port-level interface to redirect
+  at all, and `verif/cocotb`'s harness is itself the external data-memory
+  BFM (Python dict driving `dmem_rdata_*`), so the adapter reimplements
+  `quadra_mem.sv`'s documented `load_word` sign-extension logic against the
+  `dmem_rdata_*` ports instead. `quadra_mem.sv`'s own file is therefore not
+  exercised by this path — left as a residual note for Phase 3 (options:
+  give `quadra_mem.sv` a parameterized external-memory mode, or switch to a
+  hierarchical backdoor poke of its internal array instead of port-level
+  signals).
+- **[ISSUE] (resolved)** First attempts to actually run cocotb against the
+  adapter failed with `make: *** No rule to make target '-'`, even on the
+  pre-existing stub (i.e. unrelated to the adapter). Root cause: this
+  repo's own path contains `" - "` (the `OneDrive - Technion` folder name),
+  and GNU Make/cocotb's generated Verilator command line splits unquoted
+  paths on whitespace, turning that into a bogus `-` target. A symlink to a
+  space-free path did **not** work around it (Make resolves symlinks back to
+  the real, space-containing path via `$(CURDIR)`). Fix/workaround: copy
+  `rtl/` and `verif/` to a real space-free path (e.g. `~/qproj_build` in
+  WSL) and run cocotb from there — documented in `verif/cocotb/Makefile`.
+  This is a toolchain/environment limitation, not a code defect.
+- **[CHANGE]** Verified the adapter end-to-end: lints clean on Verilator
+  against the real `rtl/*.sv` stage modules, and **all 8 test modules /
+  31 tests in `verif/cocotb` pass against the real RTL** through the
+  adapter (`make all TOPLEVEL=quadra_top_adapter VERILOG_SOURCES=...`, run
+  from the space-free copy) — including `test_branch_flush` (backward
+  predictor timing) and `test_edge_cases` (mixed load/store combos, JALR
+  runtime target, simultaneous MEM_FWD/WB_FWD). First real integration
+  result tying the Chip Designer's RTL and the Verification agent's
+  spec-only testbenches together.
 - **[CHANGE]** Created this file (`LOG.md`) to track ongoing changes/issues
   going forward.
+- **[CHANGE]** Verification agent reported Phase 2 Part 1 complete: 33/33
+  tests passing in self-check against its own throwaway stub (before the
+  real RTL existed). Deliverables match what's already described above
+  (`DUT_INTERFACE.md`, `cocotb/`, `stub/`, `sva/`). It flagged three
+  genuine `SPEC.md` ambiguities it had to assume an answer for, worth a
+  look at Phase 3 triage: (1) reset polarity/synchronicity — `SPEC.md`
+  never specifies a reset signal at all; assumed synchronous active-low;
+  (2) data-memory read timing — assumed combinational (same-cycle), by
+  analogy with IF's explicitly-combinational read, but §5 doesn't commit
+  to this explicitly; a registered-read memory would shift every load's
+  effective latency by one cycle; (3) whether a store's data operand
+  shares the same `MEM→EX`/`WB→EX` forwarding network as any other
+  operand — assumed yes, since nothing suggests a special case, but it's
+  inference, not a stated rule. It also fixed several of its own
+  self-check bugs along the way (a harness driver timing bug reading
+  `if_addr` one cycle stale; 12-bit-immediate truncation in early test
+  construction; two minor test-construction bugs; a missing `LUI` case in
+  its reference model) — all internal to its own self-check tooling, not
+  `SPEC.md` content.
