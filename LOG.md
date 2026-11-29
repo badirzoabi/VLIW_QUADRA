@@ -217,3 +217,20 @@ both gets a short entry here plus the full writeup there.
   pass `sim` as an explicit target (`make MODULE=<x> sim`), which runs
   only that module and respects `MODULE`/`TOPLEVEL`/`VERILOG_SOURCES`
   overrides cleanly.
+- **[CHANGE]** Closed the `quadra_mem.sv` coverage gap flagged in
+  `quadra_top_adapter.sv`'s header: added `verif/adapter/quadra_mem_adapter.sv`,
+  a small unit-level adapter that instantiates the real `quadra_mem`
+  module directly (no IF/ID/EX/WB) and flattens its `slot_e`/`slot_w`
+  struct-array ports into scalar per-slot signals, plus
+  `verif/cocotb/test_mem_adapter.py` (4 directed tests: store/load
+  round-trip across all widths with LB/LBU and LH/LHU sign/zero-extension
+  checks, 4-port independence with permuted ports, SB/SH partial-byte
+  writes not clobbering adjacent bytes, and ALU-class passthrough).
+  4/4 passing against the real module. This is the first test to exercise
+  `quadra_mem.sv`'s own internal array, synchronous store write, and
+  combinational load read directly, rather than the reimplementation the
+  full-pipeline adapter uses. Deliberately does not test same-cycle
+  store+load to the same address (intra-bundle memory aliasing), since
+  `SPEC.md` section 5/7 invariant 6 explicitly makes that case don't-care
+  (the packer guarantees it never happens) -- only the realistic
+  store-commits-then-a-later-cycle's-load-sees-it ordering is checked.

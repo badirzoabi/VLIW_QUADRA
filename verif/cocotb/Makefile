@@ -45,6 +45,16 @@
 #   make MODULE=test_packer_integration sim   # Phase 3: packer output vs real RTL (LOG.md)
 #   make all        # runs every module in ALL_MODULES in sequence
 #
+# verif/adapter/quadra_mem_adapter.sv + test_mem_adapter.py are a SEPARATE,
+# unit-level pair: they instantiate the real rtl/quadra_mem.sv directly (no
+# IF/ID/EX/WB), closing the coverage gap noted above (deviation 2) where
+# the full-pipeline adapter can't tap the real MEM module at all:
+#   make MODULE=test_mem_adapter TOPLEVEL=quadra_mem_adapter \
+#        VERILOG_SOURCES="$(abspath ../../rtl/quadra_pkg.sv) \
+#                          $(abspath ../../rtl/quadra_mem.sv) \
+#                          $(abspath ../adapter/quadra_mem_adapter.sv)" \
+#        sim
+#
 # NOTE: `make MODULE=<x>` with no explicit target can also cascade into
 # running `all` afterward (this Makefile's own `all:` target and cocotb's
 # included Makefile.sim both define targets, and GNU Make's default-goal

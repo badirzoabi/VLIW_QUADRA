@@ -30,12 +30,12 @@
 //     documented combinational semantics (load_word's per-funct3 sign
 //     extension -- same cases, same priority) directly against the
 //     dmem_rdata_* input ports instead of quadra_mem's internal array.
-//     rtl/quadra_mem.sv itself is therefore NOT exercised by this
-//     verification path -- flagged in LOG.md as a residual gap for
-//     Phase 3 triage. The real fix is either a parameterized
-//     external-memory option added to quadra_mem.sv, or switching
-//     verification to a hierarchical backdoor poke of quadra_mem's own
-//     internal array instead of port-level dmem_* signals.
+//     rtl/quadra_mem.sv's own Verilog is therefore NOT exercised by this
+//     full-pipeline verification path -- it's covered separately, in
+//     isolation, by verif/adapter/quadra_mem_adapter.sv +
+//     verif/cocotb/test_mem_adapter.py (see LOG.md), which instantiate
+//     the real module directly and drive its slot_e/slot_w ports without
+//     going through IF/ID/EX/WB at all.
 //
 // Every other adapter signal is either a real port already on
 // quadra_if/quadra_id/quadra_wb, or a direct hierarchical reference (XMR)
