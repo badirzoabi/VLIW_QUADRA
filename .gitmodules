@@ -1,0 +1,3 @@
+[submodule "baseline/riscv-simple-sv"]
+	path = baseline/riscv-simple-sv
+	url = https://github.com/tilk/riscv-simple-sv.git
