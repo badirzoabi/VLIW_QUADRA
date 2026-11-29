@@ -254,4 +254,7 @@ async def test_jalr_runtime_computed_target(dut):
     await h.step(40)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JALR 2-bundle squash failed"
-    assert h.get_dmem_word(BASE + 0x40) == JALR_PC + 4
+    assert h.get_dmem_word(BASE + 0x40) == JALR_PC + 16, (
+        f"JALR return address wrong (BUG-001 regression?): got "
+        f"{h.get_dmem_word(BASE + 0x40):#x}, expected {JALR_PC+16:#x}"
+    )

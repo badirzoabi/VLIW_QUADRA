@@ -18,7 +18,16 @@ Covered:
     squash (identical to baseline, no regression)
   - forward Bxx, baseline (never predicted): 2-bundle squash when taken,
     0-bundle squash when not taken
-  - JAL / JALR: baseline, always-taken, 2-bundle squash
+  - JAL: adopted the same ID-stage early-redirect mechanism as a
+    predicted backward branch (SPEC.md Open Questions -> Resolved; zero
+    misprediction risk since it's unconditionally taken with no register
+    dependency) -- 1-bundle squash, not the 2-bundle baseline.
+  - JALR: stays on the 2-bundle baseline, deliberately -- its target
+    needs rs1, which may not be safely forwardable at ID (see SPEC.md's
+    "Resolved" section for why this is NOT free the way JAL's case is).
+  - JAL/JALR return address = PC+16, not PC+4 (BUG-001 -- a call is
+    always a lone-branch bundle, so PC+4 would land in that bundle's own
+    NOP-padded slot 1).
 
 All absolute data-memory addresses in this file are reached through
 BASE_REG (materialized once per test via LUI+ADDI, at imem addresses
@@ -203,25 +212,47 @@ async def test_forward_branch_not_taken_0_squash(dut):
 
 
 @cocotb.test()
-async def test_jal_always_2_bundle_squash(dut):
-    """JAL is unconditionally taken; baseline mechanism applies (2-bundle
-    squash), per SPEC.md section 8 scope note."""
+async def test_jal_1_bundle_squash(dut):
+    """JAL now gets the same ID-stage early redirect as a predicted
+    backward branch (adopted extension -- SPEC.md Open Questions,
+    'Resolved' section): unconditionally taken, no register dependency,
+    zero misprediction risk, so it costs a 1-bundle squash, not the
+    2-bundle baseline. Verified two ways: (1) if_addr trace -- the
+    address the OLD 2-bundle baseline would have fetched (JAL_PC+0x20)
+    must never appear at all, not merely get squashed after being
+    fetched; (2) the usual poison-store check, plus the BUG-001 return
+    address (PC+16, not PC+4)."""
     h = await _setup(dut)
     JAL_PC = PROG_START
+    NEVER_FETCHED = JAL_PC + 0x20  # under the old 2-bundle baseline this
+                                    # address would have been fetched (then
+                                    # squashed); under the 1-bundle redirect
+                                    # it must never be fetched at all.
     TARGET = PROG_START + 0x60
     prog = _base_setup()
     prog.update({
         JAL_PC: isa.branch_alone_bundle(isa.jal(1, TARGET - JAL_PC)),
         JAL_PC + 0x10: poison_bundle(),
-        JAL_PC + 0x20: poison_bundle(),
+        NEVER_FETCHED: poison_bundle(),
         TARGET: isa.bundle(result_store(1, 0x140)),  # confirm we got here + ra value
     })
     _load(h, prog)
 
-    await h.step(30)
+    trace = []
+    for _ in range(14):
+        await h.step(1)
+        trace.append(await h.sample_if_addr())
 
-    assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JAL's 2-bundle squash failed"
-    assert h.get_dmem_word(POISON_ADDR + 0x140) == JAL_PC + 4
+    assert NEVER_FETCHED not in trace, (
+        f"JAL_PC+0x20 ({hex(NEVER_FETCHED)}) was fetched -- squash depth "
+        f"regressed to the old 2-bundle baseline. Trace: {[hex(a) for a in trace]}"
+    )
+    assert TARGET in trace, f"TARGET ({hex(TARGET)}) never fetched. Trace: {[hex(a) for a in trace]}"
+    assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JAL's squash failed (poison executed)"
+    assert h.get_dmem_word(POISON_ADDR + 0x140) == JAL_PC + 16, (
+        f"JAL return address wrong (BUG-001 regression?): got "
+        f"{h.get_dmem_word(POISON_ADDR + 0x140):#x}, expected {JAL_PC+16:#x}"
+    )
 
 
 @cocotb.test()
@@ -244,4 +275,7 @@ async def test_jalr_always_2_bundle_squash(dut):
     await h.step(60)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JALR's 2-bundle squash failed"
-    assert h.get_dmem_word(POISON_ADDR + 0x150) == JALR_PC + 4
+    assert h.get_dmem_word(POISON_ADDR + 0x150) == JALR_PC + 16, (
+        f"JALR return address wrong (BUG-001 regression?): got "
+        f"{h.get_dmem_word(POISON_ADDR + 0x150):#x}, expected {JALR_PC+16:#x}"
+    )

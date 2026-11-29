@@ -20,7 +20,7 @@ Confirmed bugs found in `SPEC.md` (or its derived artifacts), as distinct from t
 
 **Fix:** change the return-address formula from `PC + 4` to `PC + 16` (the next bundle's base address) — reusing the same `+16` constant already used by the IF sequential-fetch adder and by `ALU2`'s fall-through-recovery adder (Section 8). Automatically satisfies 16-byte alignment, no new hardware.
 
-**Status:** Fixed — applied to `SPEC.md` Section 4.
+**Status:** Fixed — applied to `SPEC.md` Section 4. **Follow-up (Phase 3 integration triage):** the Chip Designer's actual RTL (`rtl/quadra_ex.sv`) and Verification's own testbench expectations (`verif/cocotb/test_ex.py`, `test_branch_flush.py`, `test_edge_cases.py`) were both built against the pre-fix spec and still computed/asserted `PC+4` — a real, live implementation bug, not just a stale doc, that independently escaped both agents' blind builds (RTL and testbench agreed with each other, both wrong). Fixed in the RTL and all affected test assertions; see `LOG.md`.
 
 ---
 

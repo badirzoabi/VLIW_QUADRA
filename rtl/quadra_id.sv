@@ -16,6 +16,10 @@
 //   conditional-branch bundle and the immediate is negative, assert
 //   id_predicted_target = PC_branch + immediate, and request the IF/ID
 //   latch squash for the bundle IF fetched this same cycle.
+// - JAL early redirect (adopted extension of SPEC.md's "Noted but not
+//   adopted" idea): same mechanism, for JAL only (not JALR -- see the
+//   is_jal_redirect comment below for why). Zero misprediction risk
+//   since JAL is unconditionally taken and needs no register read.
 // =============================================================================
 
 import quadra_pkg::*;
@@ -222,8 +226,26 @@ module quadra_id (
   logic is_backward_branch;
   assign is_backward_branch = branch_alone && is_branch[0] && imm[0][31]; // negative imm
 
-  assign id_predict_valid     = is_backward_branch;
-  assign id_predicted_target  = bundle_pc + imm[0]; // PC_branch + immediate
+  // JAL early redirect (extension of the "Noted but not adopted" idea in
+  // SPEC.md's Open Questions: JAL/JALR could reuse this same adder, since
+  // they're unconditionally taken -- zero misprediction risk, unlike a
+  // backward Bxx). Adopted for JAL only, NOT JALR: JAL's target is purely
+  // PC-relative (bundle_pc + imm[0]), no register read involved, so it is
+  // always safe here. JALR's target needs rs1 -- but ID's only forwarding
+  // path is the WB->D bypass (Section 3), which only covers a consumer
+  // exactly 3 bundles behind its producer; a closer producer (1-2 bundles
+  // behind, which the packer's own latency rule explicitly permits for
+  // any ALU-class producer, hazards.py MIN_GAP) is handled by MEM->EX/
+  // WB->EX forwarding in EX (Section 4) -- hardware this module does not
+  // have. An ID-stage JALR redirect would therefore silently use a stale
+  // rs1 value in a routine, packer-legal case. JALR stays on the Section 8
+  // baseline (EX-stage) mechanism, where rs1f[0] is always fully
+  // forwarded.
+  logic is_jal_redirect;
+  assign is_jal_redirect = branch_alone && is_jal[0];
+
+  assign id_predict_valid     = is_backward_branch || is_jal_redirect;
+  assign id_predicted_target  = bundle_pc + imm[0]; // PC_branch / PC_jal + immediate (both PC-relative)
 
   // ------------------------------------------------------------------
   // Pack outputs.
@@ -260,6 +282,6 @@ module quadra_id (
   assign bundle_ctrl.is_cond_branch = branch_alone && is_branch[0];
   assign bundle_ctrl.is_jal         = branch_alone && is_jal[0];
   assign bundle_ctrl.is_jalr        = branch_alone && is_jalr[0];
-  assign bundle_ctrl.was_predicted  = is_backward_branch;
+  assign bundle_ctrl.was_predicted  = is_backward_branch || is_jal_redirect;
 
 endmodule : quadra_id

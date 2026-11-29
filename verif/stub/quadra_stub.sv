@@ -205,9 +205,11 @@ module quadra_top (
     id_is_jal  = id_branch_alone && id_slot_dec[0].is_jal;
     id_is_jalr = id_branch_alone && id_slot_dec[0].is_jalr;
 
-    // Backward-branch predictor (SPEC.md section 8): fires on a backward
-    // (negative-immediate) conditional branch recognized in ID.
-    id_predict_fire   = id_is_bxx && id_slot_dec[0].imm[31];
+    // Backward-branch predictor (SPEC.md section 8), extended to JAL's
+    // adopted early redirect (SPEC.md "Resolved": zero misprediction risk,
+    // no register dependency -- unlike JALR, excluded for the reason in
+    // SPEC.md's "Resolved" section).
+    id_predict_fire   = (id_is_bxx && id_slot_dec[0].imm[31]) || id_is_jal;
     id_predict_target = id_pc + id_slot_dec[0].imm;
   end
 
@@ -269,19 +271,26 @@ module quadra_top (
       ex_jump_target_c   = exL_is_jalr ? (a + exL_slot[0].imm) : (exL_pc + exL_slot[0].imm);
     end
 
-    flush_fire   = 1'b0;
-    flush_target = 32'h0;
-    if (ex_is_branch && exL_predicted) begin
-      if (!ex_branch_taken_c) begin
-        flush_fire   = 1'b1;
-        flush_target = ex_fallthrough_c;
-      end
-    end else if (ex_is_branch && !exL_predicted) begin
-      flush_fire   = ex_branch_taken_c;
-      flush_target = ex_branch_target_c;
-    end else if (ex_is_jal_or_jalr) begin
-      flush_fire   = 1'b1;
-      flush_target = ex_jump_target_c;
+    // branch_alone_taken mirrors the real RTL's `branch_taken` (quadra_ex.sv):
+    // JAL/JALR are unconditionally taken; a conditional branch depends on
+    // its compare. This unifies the predicted/baseline split across BOTH
+    // the backward-branch predictor and JAL's adopted early redirect,
+    // instead of JAL/JALR having their own separate always-fire path --
+    // otherwise a "predicted" JAL would ALSO trip this block's old
+    // unconditional JAL/JALR case, double-redirecting.
+    begin
+      logic branch_alone_taken;
+      logic predicted_mispredict, baseline_redirect;
+      branch_alone_taken = (exL_is_jal || exL_is_jalr) ? 1'b1
+                          : exL_is_bxx                 ? ex_branch_taken_c
+                          : 1'b0;
+      predicted_mispredict = exL_branch_alone &&  exL_predicted && !branch_alone_taken;
+      baseline_redirect    = exL_branch_alone && !exL_predicted &&  branch_alone_taken;
+
+      flush_fire   = predicted_mispredict || baseline_redirect;
+      flush_target = predicted_mispredict        ? ex_fallthrough_c
+                    : (exL_is_jal || exL_is_jalr) ? ex_jump_target_c
+                    :                               ex_branch_target_c;
     end
   end
 
@@ -402,7 +411,7 @@ module quadra_top (
         if (exL_branch_alone) begin
           if ((exL_is_jal || exL_is_jalr) && i == 1) begin
             m.rd = exL_slot[0].rd;
-            m.alu_result = exL_pc + 32'd4;
+            m.alu_result = exL_pc + 32'd16;  // BUG-001: PC+4 would land in this bundle's own NOP slot 1
             m.is_alu_result_valid = (exL_slot[0].rd != 5'd0);
           end
           // all other slots in a lone branch/jump bundle write nothing.

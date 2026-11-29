@@ -128,15 +128,18 @@ module quadra_ex (
         // ALU3: branch target PC + immediate.
         finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
       end else if (bundle_ctrl.is_jal) begin
-        // ALU1: return address PC+4 -> W1.
-        finA[1] = slot_d[0].pc; finB[1] = 32'd4; finOp[1] = ALU_ADD;
+        // ALU1: return address PC+16 -> W1 (BUG-001: a call is always a
+        // lone-branch bundle, so PC+4 would land on this same bundle's
+        // own NOP-padded slot 1, not the next real instruction -- see
+        // BUGS.md and SPEC.md section 4).
+        finA[1] = slot_d[0].pc; finB[1] = 32'd16; finOp[1] = ALU_ADD;
         // ALU2: idle (JAL is unconditionally taken, no recovery path needed).
         finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
         // ALU3: jump target PC + immediate.
         finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
       end else if (bundle_ctrl.is_jalr) begin
-        // ALU1: return address PC+4 -> W1.
-        finA[1] = slot_d[0].pc; finB[1] = 32'd4; finOp[1] = ALU_ADD;
+        // ALU1: return address PC+16 -> W1 (BUG-001, same reason as JAL).
+        finA[1] = slot_d[0].pc; finB[1] = 32'd16; finOp[1] = ALU_ADD;
         // ALU2: idle.
         finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
         // ALU3: jump target rs1 + immediate.

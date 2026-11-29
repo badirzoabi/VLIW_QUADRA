@@ -95,7 +95,9 @@ package quadra_pkg;
     logic is_jal;
     logic is_jalr;
     logic was_predicted;  // slot0 was decoded in ID as a predicted
-                           // backward conditional branch (Section 8)
+                           // backward conditional branch, or a JAL (both
+                           // get the ID-stage early redirect, Section 8 +
+                           // its adopted JAL extension)
   } bundle_ctrl_t;
 
   // Per-slot EX-stage result, latched EX/MEM -> MEM (Section 4/5).

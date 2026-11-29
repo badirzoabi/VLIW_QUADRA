@@ -91,7 +91,8 @@ async def test_mem_fwd_priority_over_wb_fwd(dut):
 
 @cocotb.test()
 async def test_jal_return_address_and_target(dut):
-    """JAL: ALU1 computes return address PC+4 (-> W1), ALU3 computes the
+    """JAL: ALU1 computes return address PC+16 (-> W1, BUG-001: PC+4 would
+    land in this call's own NOP-padded slot 1), ALU3 computes the
     jump target PC+imm (SPEC.md section 4 table). Verify the return
     address lands in rd correctly (checked via a later store -- see
     verif/DUT_INTERFACE.md strategy 1) and that execution actually
@@ -116,13 +117,13 @@ async def test_jal_return_address_and_target(dut):
 
     assert h.get_dmem_word(BASE + 0x700) == 0xDEADBEEF, "poison fall-through bundle executed (squash missing)"
     ra = h.get_dmem_word(BASE + 0x30)
-    assert ra == jal_pc + 4, f"JAL return address wrong: got {ra:#x}, expected {jal_pc+4:#x}"
+    assert ra == jal_pc + 16, f"JAL return address wrong: got {ra:#x}, expected {jal_pc+16:#x}"
 
 
 @cocotb.test()
 async def test_jalr_computed_target_and_return_address(dut):
     """JALR: target = rs1 + imm (ALU3 override, table row 'JALR'), return
-    address PC+4 via ALU1 (-> W1), same as JAL."""
+    address PC+16 via ALU1 (-> W1, BUG-001), same as JAL."""
     h = await _setup(dut)
     jalr_pc = 0x200
     target = 0x280
@@ -143,4 +144,4 @@ async def test_jalr_computed_target_and_return_address(dut):
 
     assert h.get_dmem_word(BASE + 0x710) == 0xDEADBEEF, "poison fall-through executed (JALR squash missing)"
     ra = h.get_dmem_word(BASE + 0x38)
-    assert ra == jalr_pc + 4, f"JALR return address wrong: got {ra:#x}, expected {jalr_pc+4:#x}"
+    assert ra == jalr_pc + 16, f"JALR return address wrong: got {ra:#x}, expected {jalr_pc+16:#x}"

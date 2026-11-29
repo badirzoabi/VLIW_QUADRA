@@ -257,3 +257,40 @@ both gets a short entry here plus the full writeup there.
      explicitly and correctly; no spec change needed, just confirmed.
   All three are now recorded in `SPEC.md`'s "Resolved" section alongside
   the original 5 CEO-deferred open questions.
+- **[ISSUE]** (resolved) While implementing the `JAL`/`JALR` early-redirect
+  extension (below), discovered that `BUG-001` (JAL/JALR return address
+  must be `PC+16`, not `PC+4`) was fixed in `SPEC.md` but **never actually
+  applied to the RTL**: `rtl/quadra_ex.sv` still computed `PC+4`, and
+  `verif/cocotb/test_ex.py`/`test_branch_flush.py`/`test_edge_cases.py`
+  independently asserted `PC+4` too -- RTL and testbench agreed with each
+  other and both silently disagreed with the (already-fixed) spec. Fixed
+  `quadra_ex.sv` (both JAL and JALR return-address adders, now `PC+16`)
+  and all 4 affected test assertions across the 3 files. Full suite
+  reverified 32/32 passing against both the stub and the real RTL after
+  the fix.
+- **[CHANGE]** Implemented the `JAL`/`JALR` early-redirect extension from
+  `SPEC.md`'s "Noted but not adopted" open question -- adopted for `JAL`
+  only. `quadra_id.sv` now asserts the same `id_predicted_target` path
+  used for the backward-branch predictor whenever it decodes a `JAL`
+  (zero misprediction risk: unconditionally taken, no register
+  dependency), taking `JAL` from a 2-bundle squash to a 1-bundle squash
+  at no additional hardware -- `bundle_ctrl.was_predicted` covers both
+  cases, and EX's existing "predicted & confirmed taken -> nothing
+  further" logic handles it with zero changes to `quadra_ex.sv`'s
+  squash/redirect logic. **`JALR` deliberately excluded**: its target
+  needs `rs1`, and the packer's own latency rule legally permits a
+  producer just 1 bundle behind a `JALR` -- at that distance the correct
+  value only exists via `MEM→EX` forwarding (EX-only hardware), not
+  ID's 3-bundles-behind `WB→D` bypass, so an ID-stage `JALR` redirect
+  would risk a silently wrong target in ordinary, legal code. This
+  refines the original "at no additional hardware cost" claim in
+  `SPEC.md`, which turned out true for `JAL` but not `JALR`. `SPEC.md`'s
+  "Resolved" section and `verif/stub/quadra_stub.sv` (the throwaway
+  self-check model) were both updated to match, so the default stub-based
+  run and the real-RTL run agree. New/updated tests:
+  `test_branch_flush.py::test_jal_1_bundle_squash` (renamed from
+  `test_jal_always_2_bundle_squash`; verifies via `if_addr` trace that
+  the address the old baseline would have fetched is never fetched at
+  all, not merely squashed after fetch) plus the `PC+16` fix above.
+  32/32 passing against both the stub and the real RTL via
+  `quadra_top_adapter`.
