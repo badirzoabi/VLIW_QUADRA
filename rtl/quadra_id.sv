@@ -1,0 +1,265 @@
+// =============================================================================
+// quadra_id.sv
+//
+// ID -- Decode & Register Read (Section 3) + the Section 8 ID-stage
+// predictor adder for backward conditional branches.
+//
+// - 4 parallel RV32I decoders (one per slot).
+// - 8 register-file read-port addresses (positional binding, Section 0):
+//     slot i -> R(2i) = rs1, R(2i+1) = rs2 (or store-data register).
+// - WB -> D bypass (Section 3): for each of the 8 read ports, compare the
+//   requested register number against the 4 WB ports committing this
+//   cycle; on a hit, use the WB data instead of the raw regfile read.
+// - Lone branch/jump bundle detection (Section 1):
+//     bundle_is_branch_alone = is_branch_or_jump_opcode(slot0.opcode)
+// - Backward-branch prediction (Section 8): if the bundle is a lone
+//   conditional-branch bundle and the immediate is negative, assert
+//   id_predicted_target = PC_branch + immediate, and request the IF/ID
+//   latch squash for the bundle IF fetched this same cycle.
+// =============================================================================
+
+import quadra_pkg::*;
+
+module quadra_id (
+  // ---- bundle fetched by IF, now in ID (already IF/ID-latched) ----
+  input  logic [XLEN-1:0]   bundle_pc,
+  input  logic [31:0]       words [NSLOT],
+
+  // ---- register-file interface ----
+  output logic [4:0]        raddr [2*NSLOT],   // to quadra_regfile
+  input  logic [XLEN-1:0]   rdata [2*NSLOT],   // raw array read, no bypass
+
+  // ---- WB->D bypass sources: the 4 ports committing THIS cycle ----
+  input  logic              wb_valid [NSLOT],
+  input  logic [4:0]        wb_rd    [NSLOT],
+  input  logic [XLEN-1:0]   wb_data  [NSLOT],
+
+  // ---- decoded/read bundle, to be latched ID/EX by the caller ----
+  output slot_dec_t         slot_d [NSLOT],
+  output bundle_ctrl_t      bundle_ctrl,
+
+  // ---- Section 8: ID-stage predictor adder / IF redirect ----
+  output logic              id_predict_valid,
+  output logic [XLEN-1:0]   id_predicted_target
+);
+
+  // ------------------------------------------------------------------
+  // Per-slot decode (identical, parallel decoders; NOPs decode harmlessly
+  // -- Section 1).
+  // ------------------------------------------------------------------
+  logic [6:0] opcode   [NSLOT];
+  logic [4:0] rd_addr  [NSLOT];
+  logic [4:0] rs1_addr [NSLOT];
+  logic [4:0] rs2_addr [NSLOT];
+  logic [2:0] funct3   [NSLOT];
+  logic [6:0] funct7   [NSLOT];
+
+  logic is_load   [NSLOT];
+  logic is_store  [NSLOT];
+  logic is_alu    [NSLOT];
+  logic is_branch [NSLOT];
+  logic is_jal    [NSLOT];
+  logic is_jalr   [NSLOT];
+
+  logic [XLEN-1:0] imm [NSLOT];
+  alu_op_e         alu_op [NSLOT];
+
+  always_comb begin
+    for (int s = 0; s < NSLOT; s++) begin
+      logic [31:0] insn;
+      insn = words[s];
+
+      opcode[s]   = insn[6:0];
+      rd_addr[s]  = insn[11:7];
+      rs1_addr[s] = insn[19:15];
+      rs2_addr[s] = insn[24:20];
+      funct3[s]   = insn[14:12];
+      funct7[s]   = insn[31:25];
+
+      is_load[s]   = 1'b0;
+      is_store[s]  = 1'b0;
+      is_alu[s]    = 1'b0;
+      is_branch[s] = 1'b0;
+      is_jal[s]    = 1'b0;
+      is_jalr[s]   = 1'b0;
+      imm[s]       = 32'b0;
+      alu_op[s]    = ALU_ADD;
+
+      unique case (opcode[s])
+        OPC_OP: begin
+          is_alu[s] = 1'b1;
+          if (funct7[s] == 7'b0000001 && funct3[s] == 3'b000) begin
+            alu_op[s] = ALU_MUL;               // RV32M MUL (see pkg note)
+          end else begin
+            unique case (funct3[s])
+              3'b000: alu_op[s] = funct7[s][5] ? ALU_SUB : ALU_ADD;
+              3'b001: alu_op[s] = ALU_SLL;
+              3'b010: alu_op[s] = ALU_SLT;
+              3'b011: alu_op[s] = ALU_SLTU;
+              3'b100: alu_op[s] = ALU_XOR;
+              3'b101: alu_op[s] = funct7[s][5] ? ALU_SRA : ALU_SRL;
+              3'b110: alu_op[s] = ALU_OR;
+              3'b111: alu_op[s] = ALU_AND;
+              default: alu_op[s] = ALU_ADD;
+            endcase
+          end
+        end
+
+        OPC_OPIMM: begin
+          is_alu[s] = 1'b1;
+          imm[s] = imm_i(insn);
+          unique case (funct3[s])
+            3'b000: alu_op[s] = ALU_ADD;
+            3'b001: alu_op[s] = ALU_SLL;
+            3'b010: alu_op[s] = ALU_SLT;
+            3'b011: alu_op[s] = ALU_SLTU;
+            3'b100: alu_op[s] = ALU_XOR;
+            3'b101: alu_op[s] = funct7[s][5] ? ALU_SRA : ALU_SRL;
+            3'b110: alu_op[s] = ALU_OR;
+            3'b111: alu_op[s] = ALU_AND;
+            default: alu_op[s] = ALU_ADD;
+          endcase
+        end
+
+        OPC_LUI: begin
+          is_alu[s] = 1'b1;
+          imm[s]    = imm_u(insn);
+          alu_op[s] = ALU_PASSB;          // rd = imm
+        end
+
+        OPC_AUIPC: begin
+          is_alu[s] = 1'b1;
+          imm[s]    = imm_u(insn);
+          alu_op[s] = ALU_ADD;            // rd = PC + imm
+        end
+
+        OPC_LOAD: begin
+          is_load[s] = 1'b1;
+          imm[s]     = imm_i(insn);
+          alu_op[s]  = ALU_ADD;           // addr = rs1 + imm
+        end
+
+        OPC_STORE: begin
+          is_store[s] = 1'b1;
+          imm[s]      = imm_s(insn);
+          alu_op[s]   = ALU_ADD;          // addr = rs1 + imm
+        end
+
+        OPC_BRANCH: begin
+          is_branch[s] = 1'b1;
+          imm[s]       = imm_b(insn);
+        end
+
+        OPC_JAL: begin
+          is_jal[s] = 1'b1;
+          imm[s]    = imm_j(insn);
+        end
+
+        OPC_JALR: begin
+          is_jalr[s] = 1'b1;
+          imm[s]     = imm_i(insn);
+        end
+
+        default: begin
+          // Unrecognized opcode: SPEC.md defines no exception/trap model
+          // (explicitly out of scope). ASSUMPTION/flagged gap: decode as a
+          // safe, register-writing no-op (treated like an ALU pass of 0),
+          // consistent with the "hardware always decodes/executes all 4
+          // slots harmlessly" philosophy used for the NOP padding slots.
+          is_alu[s] = 1'b1;
+          alu_op[s] = ALU_PASSB;
+          imm[s]    = 32'b0;
+        end
+      endcase
+    end
+  end
+
+  // ------------------------------------------------------------------
+  // Register-file read addresses (Section 0 / Section 3 positional bind).
+  // Hardware always issues all 8 reads, every slot, regardless of
+  // whether a given slot's op actually consumes them (harmless for
+  // LUI/AUIPC/JAL/NOP, same philosophy as always decoding all 4 slots).
+  // ------------------------------------------------------------------
+  always_comb begin
+    for (int s = 0; s < NSLOT; s++) begin
+      raddr[2*s]   = rs1_addr[s];
+      raddr[2*s+1] = rs2_addr[s];
+    end
+  end
+
+  // ------------------------------------------------------------------
+  // WB -> D bypass (Section 3). No priority arbitration across the 4 WB
+  // ports is needed: the packer's within-bundle WAW check guarantees at
+  // most one WB port targets any given register number in a given cycle.
+  // ------------------------------------------------------------------
+  logic [XLEN-1:0] rdata_bypassed [2*NSLOT];
+
+  always_comb begin
+    for (int p = 0; p < 2*NSLOT; p++) begin
+      rdata_bypassed[p] = rdata[p];
+      if (raddr[p] != 5'd0) begin
+        for (int w = 0; w < NSLOT; w++) begin
+          if (wb_valid[w] && (wb_rd[w] == raddr[p])) begin
+            rdata_bypassed[p] = wb_data[w];
+          end
+        end
+      end
+    end
+  end
+
+  // ------------------------------------------------------------------
+  // Bundle-type inference (Section 1): lone branch/jump bundle iff
+  // slot0's opcode is a branch/jump opcode. Packer guarantees slots 1-3
+  // are then all NOP (trusted invariant, Section 1 / Section 7.2).
+  // ------------------------------------------------------------------
+  logic branch_alone;
+  assign branch_alone = is_branch[0] || is_jal[0] || is_jalr[0];
+
+  // ------------------------------------------------------------------
+  // Section 8: ID-stage predictor adder for backward conditional
+  // branches only. JAL/JALR and forward Bxx never predict here.
+  // ------------------------------------------------------------------
+  logic is_backward_branch;
+  assign is_backward_branch = branch_alone && is_branch[0] && imm[0][31]; // negative imm
+
+  assign id_predict_valid     = is_backward_branch;
+  assign id_predicted_target  = bundle_pc + imm[0]; // PC_branch + immediate
+
+  // ------------------------------------------------------------------
+  // Pack outputs.
+  // ------------------------------------------------------------------
+  always_comb begin
+    for (int s = 0; s < NSLOT; s++) begin
+      slot_d[s].valid    = 1'b1;
+      slot_d[s].pc       = bundle_pc + 32'(s * 4);
+      slot_d[s].rs1_addr = rs1_addr[s];
+      slot_d[s].rs2_addr = rs2_addr[s];
+      slot_d[s].rd_addr  = rd_addr[s];
+      slot_d[s].rs1_val  = rdata_bypassed[2*s];
+      slot_d[s].rs2_val  = rdata_bypassed[2*s+1];
+      slot_d[s].imm      = imm[s];
+      slot_d[s].funct3   = funct3[s];
+      slot_d[s].funct7   = funct7[s];
+      slot_d[s].opcode   = opcode[s];
+      slot_d[s].is_alu   = is_alu[s];
+      slot_d[s].is_load  = is_load[s];
+      slot_d[s].is_store = is_store[s];
+      slot_d[s].is_branch= is_branch[s];
+      slot_d[s].is_jal   = is_jal[s];
+      slot_d[s].is_jalr  = is_jalr[s];
+      slot_d[s].alu_op   = alu_op[s];
+      // reg_write via THIS slot's own WB port: ALU-class (non-branch) or a
+      // load, and rd != x0. In a lone-branch bundle, JAL/JALR's return
+      // address is written via W1 instead (Section 4 table) -- handled as
+      // a cross-slot override in EX, so slot0's own reg_write stays 0 here.
+      slot_d[s].reg_write = (is_alu[s] || is_load[s]) && (rd_addr[s] != 5'd0);
+    end
+  end
+
+  assign bundle_ctrl.branch_alone   = branch_alone;
+  assign bundle_ctrl.is_cond_branch = branch_alone && is_branch[0];
+  assign bundle_ctrl.is_jal         = branch_alone && is_jal[0];
+  assign bundle_ctrl.is_jalr        = branch_alone && is_jalr[0];
+  assign bundle_ctrl.was_predicted  = is_backward_branch;
+
+endmodule : quadra_id
