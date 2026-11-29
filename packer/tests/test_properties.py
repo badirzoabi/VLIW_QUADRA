@@ -1,0 +1,204 @@
+"""Property-based tests (hypothesis): generate random RV32I-subset
+instruction streams (straight-line and with simple backward/forward
+branches) and assert every SPEC.md Section 7 packer-trusted invariant
+holds on the packed output, independent of any particular hand-picked
+example.
+"""
+
+from hypothesis import given, settings, HealthCheck
+from hypothesis import strategies as st
+
+from packer import Instruction, assemble, pack, resolve_addresses_and_immediates
+from packer.hazards import has_register_conflict, may_alias, min_gap_for_producer
+
+REGS = list(range(1, 16))  # avoid x0; keep the register pool small so hazards are common
+BASE_REGS = list(range(1, 6))  # small base-register pool so aliasing is common too
+OFFSETS = [0, 4, 8, 12, -4, -8]
+
+alu_mnem = st.sampled_from(["ADD", "SUB", "AND", "OR", "XOR", "SLL", "SLT", "MUL"])
+load_mnem = st.sampled_from(["LW", "LH", "LB"])
+store_mnem = st.sampled_from(["SW", "SH", "SB"])
+
+
+@st.composite
+def alu_instr(draw, uid):
+    m = draw(alu_mnem)
+    rd, rs1, rs2 = draw(st.sampled_from(REGS)), draw(st.sampled_from(REGS)), draw(st.sampled_from(REGS))
+    return Instruction(m, rd=rd, rs1=rs1, rs2=rs2, uid=uid)
+
+
+@st.composite
+def mem_instr(draw, uid):
+    is_load = draw(st.booleans())
+    base = draw(st.sampled_from(BASE_REGS))
+    off = draw(st.sampled_from(OFFSETS))
+    if is_load:
+        m = draw(load_mnem)
+        rd = draw(st.sampled_from(REGS))
+        return Instruction(m, rd=rd, rs1=base, imm=off, uid=uid)
+    else:
+        m = draw(store_mnem)
+        rs2 = draw(st.sampled_from(REGS))
+        return Instruction(m, rs1=base, rs2=rs2, imm=off, uid=uid)
+
+
+@st.composite
+def straight_line_program(draw, min_size=1, max_size=20):
+    n = draw(st.integers(min_value=min_size, max_value=max_size))
+    instrs = []
+    for uid in range(n):
+        kind = draw(st.sampled_from(["alu", "alu", "alu", "mem"]))  # bias toward ALU
+        if kind == "alu":
+            instrs.append(draw(alu_instr(uid)))
+        else:
+            instrs.append(draw(mem_instr(uid)))
+    return instrs
+
+
+def all_scheduled_pairs_per_bundle(bundles):
+    for b in bundles:
+        real = [s for s in b.slots if not s.is_nop]
+        yield b, real
+
+
+# ---------------------------------------------------------------------------
+# Core invariants over random straight-line programs (no control flow)
+# ---------------------------------------------------------------------------
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_no_within_bundle_register_hazard(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    for b, real in all_scheduled_pairs_per_bundle(bundles):
+        for i in range(len(real)):
+            for j in range(i + 1, len(real)):
+                assert not has_register_conflict(real[i], real[j]), (
+                    f"bundle {b.index} has a register hazard between "
+                    f"{real[i]} and {real[j]}")
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_no_within_bundle_memory_alias(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    for b, real in all_scheduled_pairs_per_bundle(bundles):
+        mem_ops = [s for s in real if s.is_mem]
+        for i in range(len(mem_ops)):
+            for j in range(i + 1, len(mem_ops)):
+                assert not may_alias(mem_ops[i], mem_ops[j]), (
+                    f"bundle {b.index} co-bundles possibly-aliasing "
+                    f"{mem_ops[i]} and {mem_ops[j]}")
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_bundle_never_exceeds_four_slots_and_is_exactly_four_wide(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    for b in bundles:
+        assert len(b.slots) == 4
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_cross_bundle_latency_respected(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    last_write = {}
+    for b in bundles:
+        for s in b.slots:
+            if s.is_nop:
+                continue
+            for r in s.use_regs():
+                if r in last_write:
+                    prod_bundle, prod_instr = last_write[r]
+                    gap = b.index - prod_bundle
+                    assert gap >= min_gap_for_producer(prod_instr), (
+                        f"consumer {s} in bundle {b.index} reads x{r} too "
+                        f"soon after producer {prod_instr} in bundle {prod_bundle}")
+            for r in s.def_regs():
+                last_write[r] = (b.index, s)
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_program_order_and_conservation(instrs):
+    fresh = [Instruction(**vars(i)) for i in instrs]
+    bundles = pack(fresh)
+    scheduled = [s for b in bundles for s in b.slots if not s.is_nop]
+    assert len(scheduled) == len(fresh)
+    assert [s.uid for s in scheduled] == sorted(s.uid for s in scheduled)
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program())
+def test_all_bundle_addresses_16_byte_aligned(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    for b in bundles:
+        assert b.base_address % 16 == 0
+        for idx, s in enumerate(b.slots):
+            assert s.final_address == b.base_address + 4 * idx
+
+
+@settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program(min_size=1, max_size=12))
+def test_no_branch_in_straight_line_means_no_lone_branch_bundles(instrs):
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    for b in bundles:
+        assert not b.is_branch_alone
+
+
+# ---------------------------------------------------------------------------
+# Programs with control flow: branch-alone-in-slot0 + target alignment +
+# immediate recomputation round-trip.
+# ---------------------------------------------------------------------------
+
+@st.composite
+def program_with_one_backward_branch(draw):
+    body = draw(straight_line_program(min_size=2, max_size=10))
+    for idx, instr in enumerate(body):
+        instr.uid = idx
+    body[0].labels = frozenset({"loop"})
+    branch_rs1 = draw(st.sampled_from(REGS))
+    branch_rs2 = draw(st.sampled_from(REGS))
+    branch = Instruction("BEQ", rs1=branch_rs1, rs2=branch_rs2, target_label="loop",
+                          uid=len(body))
+    return body + [branch]
+
+
+@settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=program_with_one_backward_branch())
+def test_backward_branch_program_invariants(instrs):
+    bundles, words = assemble([Instruction(**vars(i)) for i in instrs])
+
+    branch_bundles = [b for b in bundles if b.is_branch_alone]
+    assert len(branch_bundles) == 1
+    bb = branch_bundles[0]
+    bb.validate_shape()
+    assert all(s.is_nop for s in bb.slots[1:])
+
+    target = [s for b in bundles for s in b.slots if "loop" in s.labels][0]
+    assert target.slot_index == 0  # branch target forced to slot 0
+
+    branch_instr = bb.slots[0]
+    assert branch_instr.imm == target.final_address - branch_instr.final_address
+    assert branch_instr.imm % 2 == 0
+
+    # no non-branch instruction anywhere outside slot 0 is a branch/jump
+    for b in bundles:
+        for idx, s in enumerate(b.slots):
+            if s.is_branch_or_jump:
+                assert idx == 0
+
+
+@settings(max_examples=50, suppress_health_check=[HealthCheck.too_slow])
+@given(instrs=straight_line_program(min_size=3, max_size=15))
+def test_resolve_is_idempotent_on_already_resolved_bundles(instrs):
+    # Calling resolve twice must not change anything (no hidden mutation
+    # bugs from re-deriving addresses that were already final).
+    bundles = pack([Instruction(**vars(i)) for i in instrs])
+    resolve_addresses_and_immediates(bundles)
+    snapshot = [(s.bundle_index, s.slot_index, s.imm)
+                for b in bundles for s in b.slots]
+    resolve_addresses_and_immediates(bundles)
+    snapshot2 = [(s.bundle_index, s.slot_index, s.imm)
+                 for b in bundles for s in b.slots]
+    assert snapshot == snapshot2

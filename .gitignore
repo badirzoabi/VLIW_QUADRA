@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+
+# Verilator / cocotb simulation artifacts
+sim_build/
+obj_dir/
+results.xml
+*.vcd
+*.fst
+*.fst.hier
+
+# OS/editor
+.DS_Store
+Thumbs.db

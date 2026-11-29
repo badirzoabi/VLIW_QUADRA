@@ -1,0 +1,132 @@
+"""Unit tests for packer.hazards: register-dependency and memory-aliasing
+checks in isolation (SPEC.md Section 7 invariants 1 and 6)."""
+
+from packer.instruction import Instruction
+from packer.hazards import has_register_conflict, may_alias, violates_latency
+
+
+def alu(rd, rs1, rs2):
+    return Instruction("ADD", rd=rd, rs1=rs1, rs2=rs2)
+
+
+def addi(rd, rs1, imm):
+    return Instruction("ADDI", rd=rd, rs1=rs1, imm=imm)
+
+
+def lw(rd, rs1, imm):
+    return Instruction("LW", rd=rd, rs1=rs1, imm=imm)
+
+
+def sw(rs2, rs1, imm):
+    return Instruction("SW", rs1=rs1, rs2=rs2, imm=imm)
+
+
+class TestRegisterConflict:
+    def test_independent_alu_ops_no_conflict(self):
+        a, b = alu(1, 2, 3), alu(4, 5, 6)
+        assert not has_register_conflict(a, b)
+
+    def test_raw_producer_then_consumer(self):
+        a, b = alu(1, 2, 3), alu(4, 1, 5)
+        assert has_register_conflict(a, b)
+        assert has_register_conflict(b, a)  # symmetric
+
+    def test_war_consumer_then_producer(self):
+        # a reads x1 (produced earlier elsewhere), b writes x1 -- still a
+        # conflict under the spec's literal, direction-agnostic rule.
+        a, b = alu(9, 1, 2), alu(1, 3, 4)
+        assert has_register_conflict(a, b)
+
+    def test_waw_same_dest(self):
+        a, b = alu(1, 2, 3), alu(1, 4, 5)
+        assert has_register_conflict(a, b)
+
+    def test_x0_writes_never_conflict(self):
+        a, b = alu(0, 2, 3), alu(0, 4, 5)
+        assert not has_register_conflict(a, b)
+
+    def test_x0_read_never_conflicts(self):
+        a, b = alu(1, 0, 0), alu(0, 5, 6)
+        assert not has_register_conflict(a, b)
+
+    def test_store_data_register_counts_as_use(self):
+        # SW x5, 0(x1): x5 is the store-DATA register (a use), x1 is base (a use)
+        store = sw(rs2=5, rs1=1, imm=0)
+        producer = alu(5, 2, 3)  # writes x5
+        assert has_register_conflict(producer, store)
+
+    def test_branch_reads_both_operands(self):
+        br = Instruction("BEQ", rs1=1, rs2=2, target_label="L")
+        producer = alu(2, 3, 4)
+        assert has_register_conflict(producer, br)
+
+    def test_jal_writes_link_reg_no_reads(self):
+        jal = Instruction("JAL", rd=1, target_label="L")
+        unrelated = alu(5, 6, 7)
+        assert not has_register_conflict(jal, unrelated)
+        conflicting = alu(1, 6, 7)
+        assert has_register_conflict(jal, conflicting)
+
+    def test_jalr_reads_base_reg(self):
+        jalr = Instruction("JALR", rd=1, rs1=2, imm=0)
+        producer = alu(2, 3, 4)
+        assert has_register_conflict(producer, jalr)
+
+
+class TestMemoryAliasing:
+    def test_two_loads_same_address_never_alias(self):
+        assert not may_alias(lw(1, 2, 0), lw(3, 2, 0))
+
+    def test_two_loads_same_base_different_offset_never_alias(self):
+        assert not may_alias(lw(1, 2, 0), lw(3, 2, 100))
+
+    def test_store_store_same_base_overlapping_aliases(self):
+        assert may_alias(sw(1, 2, 0), sw(3, 2, 2))  # [0,4) and [2,6) overlap
+
+    def test_store_store_same_base_disjoint_no_alias(self):
+        assert not may_alias(sw(1, 2, 0), sw(3, 2, 4))  # [0,4) and [4,8) disjoint
+
+    def test_store_load_same_base_overlapping_aliases(self):
+        assert may_alias(sw(1, 2, 0), lw(3, 2, 0))
+
+    def test_store_load_same_base_disjoint_no_alias(self):
+        assert not may_alias(sw(1, 2, 0), lw(3, 2, 8))
+
+    def test_different_base_registers_conservatively_alias(self):
+        # Packer has no points-to info -> must assume aliasing even though
+        # these *could* be disjoint at runtime.
+        assert may_alias(sw(1, 2, 0), lw(3, 4, 0))
+
+    def test_non_mem_instructions_never_alias(self):
+        assert not may_alias(alu(1, 2, 3), lw(4, 5, 0))
+
+    def test_byte_vs_word_overlap_at_boundary(self):
+        # SB at offset 3 occupies [3,4); LW at offset 0 occupies [0,4) -> overlap
+        sb = Instruction("SB", rs1=2, rs2=1, imm=3)
+        assert may_alias(sb, lw(3, 2, 0))
+        # SB at offset 4 occupies [4,5); LW at offset 0 occupies [0,4) -> disjoint
+        sb2 = Instruction("SB", rs1=2, rs2=1, imm=4)
+        assert not may_alias(sb2, lw(3, 2, 0))
+
+
+class TestLatency:
+    def test_no_prior_writer_never_violates(self):
+        assert not violates_latency(alu(1, 2, 3), {}, 0)
+
+    def test_alu_producer_one_bundle_gap_is_sufficient(self):
+        producer = alu(1, 2, 3)
+        last_writer = {1: (0, producer)}
+        consumer = alu(4, 1, 5)
+        assert not violates_latency(consumer, last_writer, 1)
+
+    def test_load_producer_one_bundle_gap_insufficient(self):
+        producer = lw(1, 2, 0)
+        last_writer = {1: (0, producer)}
+        consumer = alu(4, 1, 5)
+        assert violates_latency(consumer, last_writer, 1)
+
+    def test_load_producer_two_bundle_gap_sufficient(self):
+        producer = lw(1, 2, 0)
+        last_writer = {1: (0, producer)}
+        consumer = alu(4, 1, 5)
+        assert not violates_latency(consumer, last_writer, 2)
