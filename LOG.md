@@ -190,3 +190,30 @@ both gets a short entry here plus the full writeup there.
   RTL via `quadra_top_adapter` — 31/31 passing in both configurations, with
   the three flagged `SPEC.md` assumptions and the `quadra_mem.sv` coverage
   gap called out explicitly.
+- **[CHANGE]** Phase 3 integration check: added
+  `verif/cocotb/test_packer_integration.py`, the first test to run the SW
+  packer's *actual* scheduling output (not a hand-bundled directed test,
+  not the random-bundle generator in `test_random.py`) through the real
+  RTL. It parses a small straight-line "vector add + mul" kernel with
+  `packer.instruction.parse_asm`, schedules it with the real
+  `packer.packer.assemble()`, converts the encoded words into 128-bit
+  bundles, and runs them against both the stub and the real RTL (via
+  `quadra_top_adapter`), cross-checking the resulting data memory against
+  `model.py`'s `RefModel` and against hand-computed expected values.
+  Passed in both configurations — first proof that the packer's own
+  scheduling decisions (independent-op co-bundling, RAW-forced bundle
+  splits, the load-use 2-bundle stall, memory non-aliasing) execute
+  correctly on the real pipeline, not just against each side's own
+  isolated unit tests. Deliberately kept branch-free: `model.py`'s
+  `RefModel` is explicitly architectural-only and does not model
+  branches, so a loop/branch program would have no independent oracle
+  here; the branch predictor is already exercised by
+  `test_branch_flush.py`'s directed tests.
+- **[ISSUE]** (resolved) `make MODULE=<x>` with no explicit target
+  sometimes also ran the full `all` regression afterward (cocotb's
+  included `Makefile.sim` and this Makefile's own `all:` both define
+  targets, and GNU Make's default-goal resolution landed on a behavior
+  that cascaded into `all` for a bare invocation). Workaround: always
+  pass `sim` as an explicit target (`make MODULE=<x> sim`), which runs
+  only that module and respects `MODULE`/`TOPLEVEL`/`VERILOG_SOURCES`
+  overrides cleanly.

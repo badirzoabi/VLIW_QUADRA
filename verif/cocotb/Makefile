@@ -33,16 +33,23 @@
 # from there. This is a toolchain/path limitation, not a code issue -- see
 # LOG.md.
 #
-# Usage:
-#   make MODULE=test_if
-#   make MODULE=test_id
-#   make MODULE=test_ex
-#   make MODULE=test_mem
-#   make MODULE=test_wb
-#   make MODULE=test_branch_flush
-#   make MODULE=test_random
-#   make MODULE=test_edge_cases
-#   make all        # runs every test module in sequence
+# Usage (always pass `sim` as an explicit target -- see note below):
+#   make MODULE=test_if sim
+#   make MODULE=test_id sim
+#   make MODULE=test_ex sim
+#   make MODULE=test_mem sim
+#   make MODULE=test_wb sim
+#   make MODULE=test_branch_flush sim
+#   make MODULE=test_random sim
+#   make MODULE=test_edge_cases sim
+#   make MODULE=test_packer_integration sim   # Phase 3: packer output vs real RTL (LOG.md)
+#   make all        # runs every module in ALL_MODULES in sequence
+#
+# NOTE: `make MODULE=<x>` with no explicit target can also cascade into
+# running `all` afterward (this Makefile's own `all:` target and cocotb's
+# included Makefile.sim both define targets, and GNU Make's default-goal
+# resolution isn't reliable here across the two). Always pass `sim`
+# explicitly to run just one module -- see LOG.md.
 
 TOPLEVEL_LANG ?= verilog
 SIM ?= verilator
