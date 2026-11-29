@@ -234,3 +234,26 @@ both gets a short entry here plus the full writeup there.
   `SPEC.md` section 5/7 invariant 6 explicitly makes that case don't-care
   (the packer guarantees it never happens) -- only the realistic
   store-commits-then-a-later-cycle's-load-sees-it ordering is checked.
+- **[CHANGE]** Closed the 3 `SPEC.md` ambiguities flagged by Verification's
+  `DUT_INTERFACE.md` (see its own earlier notes), checking each assumption
+  against the as-built RTL:
+  1. **Reset polarity/synchronicity** — Verification assumed *synchronous*
+     active-low (reasonable, since `SPEC.md` said nothing at all); the
+     as-built RTL (`always_ff @(posedge clk or negedge rst_n)` throughout)
+     is actually *asynchronous* active-low. This was a real, if harmless
+     in practice, mismatch between two independent reasonable guesses.
+     Added an explicit "Clocking & reset" statement to `SPEC.md` (new
+     paragraph after Scope) matching the as-built RTL, and corrected
+     `DUT_INTERFACE.md`'s note accordingly.
+  2. **Data-memory read timing** — Verification's derivation (combinational,
+     by re-deriving it from the "2 cycles total" latency statement, since
+     a registered in-stage read would make it 3) was checked against the
+     real `quadra_mem.sv` (`always_comb` load read) and confirmed exactly
+     right. `SPEC.md` section 5 now states "combinational" outright instead
+     of leaving it as an inferable consequence.
+  3. **Store-data forwarding path** — checked against `quadra_ex.sv`
+     (`store_data = rs2f[s]`, the identical `fwd_mux` used for any ALU
+     source operand) and confirmed `SPEC.md` section 5 already stated this
+     explicitly and correctly; no spec change needed, just confirmed.
+  All three are now recorded in `SPEC.md`'s "Resolved" section alongside
+  the original 5 CEO-deferred open questions.
