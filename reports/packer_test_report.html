@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QUADRA SW Packer — Test Report</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #5b6472; --border: #e2e5ea;
+    --pass-bg: #e9f7ef; --pass-fg: #1e7e42; --card-bg: #f7f8fa; --accent: #2458d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --fg:#e8eaed; --muted:#9aa3af; --border:#2a2e35; --pass-bg:#10291c; --pass-fg:#3fcf7a; --card-bg:#1b1e24; --accent:#6ea0ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; line-height:1.5; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.5rem; margin-bottom: 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 28px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 12px; margin-bottom: 28px; }
+  .meta-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .meta-card .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+  .meta-card .value { font-size: 0.92rem; word-break: break-word; }
+  .meta-card code { font-size: 0.82rem; }
+  .summary-banner { display:flex; align-items:center; gap:14px; background: var(--pass-bg); color: var(--pass-fg); border-radius: 10px; padding: 16px 18px; margin-bottom: 28px; font-weight: 600; font-size: 1.05rem; }
+  .summary-banner .count { font-size: 1.6rem; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 0.88rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  td.status { color: var(--pass-fg); font-weight: 600; white-space: nowrap; }
+  .cat { color: var(--muted); font-size: 0.82rem; }
+  .note { background: var(--card-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; color: var(--fg); margin-bottom: 16px; }
+  .note strong { color: var(--accent); }
+  footer { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 24px; }
+  a { color: var(--accent); }
+  code.inline { background: var(--card-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 0.85em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>QUADRA SW Packer — Test Report</h1>
+  <div class="subtitle">Phase 2 SW Developer deliverable — built from SPEC.md alone, validated independently</div>
+
+  <div class="meta-grid">
+    <div class="meta-card"><div class="label">Component</div><div class="value"><code>packer/</code> — greedy independence-based list scheduler</div></div>
+    <div class="meta-card"><div class="label">Scheduling policy</div><div class="value">Strict oldest-in-program-order, lookahead window = 4</div></div>
+    <div class="meta-card"><div class="label">Test runner</div><div class="value">pytest 9.2.0</div></div>
+    <div class="meta-card"><div class="label">Property testing</div><div class="value">hypothesis 6.170.24</div></div>
+    <div class="meta-card"><div class="label">Python</div><div class="value">3.12.3</div></div>
+    <div class="meta-card"><div class="label">Repo location</div><div class="value"><code>packer/</code> (pytest run from this directory)</div></div>
+  </div>
+
+  <div class="summary-banner">
+    <span class="count">58 / 58</span>
+    <span>packer tests PASS (<code class="inline">pytest -v</code>, 3.95s)</span>
+  </div>
+
+  <div class="note">
+    <strong>Scope note:</strong> this is the SW Developer agent's own unit/property test suite, run against the packer in isolation. It does not yet exercise the packer's actual output against the Verification agent's RTL testbenches — that integration check is Phase 3's job (see <code>work PLAN.txt</code>), once the packer's instruction streams are run through <code>verif/</code> / <code>rtl/</code> directly.
+  </div>
+
+  <h2>tests/test_hazards.py — 24 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>test_independent_alu_ops_no_conflict</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_raw_producer_then_consumer</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_war_consumer_then_producer</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_waw_same_dest</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_x0_writes_never_conflict</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_x0_read_never_conflicts</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_data_register_counts_as_use</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_branch_reads_both_operands</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_jal_writes_link_reg_no_reads</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_jalr_reads_base_reg</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_two_loads_same_address_never_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_two_loads_same_base_different_offset_never_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_store_same_base_overlapping_aliases</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_store_same_base_disjoint_no_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_load_same_base_overlapping_aliases</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_load_same_base_disjoint_no_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_different_base_registers_conservatively_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_non_mem_instructions_never_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_byte_vs_word_overlap_at_boundary</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_no_prior_writer_never_violates</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
+      <tr><td>test_alu_producer_one_bundle_gap_is_sufficient</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_producer_one_bundle_gap_insufficient</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_producer_two_bundle_gap_sufficient</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>tests/test_packer_edge_cases.py — 25 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>test_four_independent_alu_ops_fill_one_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_raw_hazard_splits_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_waw_hazard_splits_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_war_hazard_also_splits_bundle_per_literal_spec_rule</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_data_register_raw_detected</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_max_four_slots_never_exceeded_with_more_independent_work</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_branch_always_alone_in_slot0_with_nop_padding</td><td class="cat">Branch/jump placement</td><td class="status">PASS</td></tr>
+      <tr><td>test_branch_never_joins_a_bundle_with_other_instructions</td><td class="cat">Branch/jump placement</td><td class="status">PASS</td></tr>
+      <tr><td>test_jal_and_jalr_also_forced_alone</td><td class="cat">Branch/jump placement</td><td class="status">PASS</td></tr>
+      <tr><td>test_mul_is_alu_class_and_packs_with_other_alu_ops</td><td class="cat">Resource classes</td><td class="status">PASS</td></tr>
+      <tr><td>test_loads_and_stores_mixed_with_alu_in_one_bundle_when_independent</td><td class="cat">Resource classes</td><td class="status">PASS</td></tr>
+      <tr><td>test_alu_producer_can_be_consumed_in_very_next_bundle</td><td class="cat">Latency scheduling</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_use_one_bundle_gap_forces_stall_bundle</td><td class="cat">Latency scheduling</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_use_filled_by_independent_work_needs_no_stall</td><td class="cat">Latency scheduling</td><td class="status">PASS</td></tr>
+      <tr><td>test_every_bundle_base_address_16_aligned</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_branch_target_forced_into_slot0_even_mid_run_of_independent_ops</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_backward_branch_immediate_decodes_to_correct_negative_delta</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_forward_branch_immediate_positive_and_correct</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_jal_immediate_recomputed_against_final_addresses</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_jalr_immediate_is_never_touched_by_packer</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
+      <tr><td>test_undefined_label_raises</td><td class="cat">Error handling</td><td class="status">PASS</td></tr>
+      <tr><td>test_duplicate_label_raises</td><td class="cat">Error handling</td><td class="status">PASS</td></tr>
+      <tr><td>test_aliasing_stores_kept_out_of_same_bundle</td><td class="cat">Memory non-aliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_disjoint_stores_do_co_bundle</td><td class="cat">Memory non-aliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_total_instruction_count_conserved_and_order_preserved</td><td class="cat">Invariants</td><td class="status">PASS</td></tr>
+      <tr><td>test_nop_encodes_to_canonical_word</td><td class="cat">Invariants</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>tests/test_properties.py — 9 tests (hypothesis, randomized)</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>test_no_within_bundle_register_hazard</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_no_within_bundle_memory_alias</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_bundle_never_exceeds_four_slots_and_is_exactly_four_wide</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_cross_bundle_latency_respected</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_program_order_and_conservation</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_all_bundle_addresses_16_byte_aligned</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_no_branch_in_straight_line_means_no_lone_branch_bundles</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_backward_branch_program_invariants</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_resolve_is_idempotent_on_already_resolved_bundles</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    Build/run command: <code>python -m pytest -v</code>, executed from <code>packer/</code> under WSL (Ubuntu 24.04), in a dedicated venv (<code>pytest</code> + <code>hypothesis</code> installed via pip).
+  </footer>
+</main>
+</body>
+</html>

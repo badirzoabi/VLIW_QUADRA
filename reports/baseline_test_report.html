@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Baseline RV32I Pipeline — Test Report</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #5b6472; --border: #e2e5ea;
+    --pass-bg: #e9f7ef; --pass-fg: #1e7e42; --card-bg: #f7f8fa; --accent: #2458d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --fg:#e8eaed; --muted:#9aa3af; --border:#2a2e35; --pass-bg:#10291c; --pass-fg:#3fcf7a; --card-bg:#1b1e24; --accent:#6ea0ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; line-height:1.5; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.5rem; margin-bottom: 4px; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 28px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 12px; margin-bottom: 28px; }
+  .meta-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .meta-card .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+  .meta-card .value { font-size: 0.92rem; word-break: break-word; }
+  .meta-card code { font-size: 0.82rem; }
+  .summary-banner { display:flex; align-items:center; gap:14px; background: var(--pass-bg); color: var(--pass-fg); border-radius: 10px; padding: 16px 18px; margin-bottom: 28px; font-weight: 600; font-size: 1.05rem; }
+  .summary-banner .count { font-size: 1.6rem; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 28px; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  td.status { color: var(--pass-fg); font-weight: 600; }
+  .cat { color: var(--muted); font-size: 0.82rem; }
+  .note { background: var(--card-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; color: var(--fg); margin-bottom: 16px; }
+  .note strong { color: var(--accent); }
+  footer { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 24px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Baseline RV32I Pipeline — Test Report</h1>
+  <div class="subtitle">Validation of the QUADRA comparison baseline before extension work begins</div>
+
+  <div class="meta-grid">
+    <div class="meta-card"><div class="label">Source</div><div class="value"><a href="https://github.com/tilk/riscv-simple-sv" target="_blank" rel="noopener">tilk/riscv-simple-sv</a></div></div>
+    <div class="meta-card"><div class="label">Commit</div><div class="value"><code>d665812</code> (2026-06-02)</div></div>
+    <div class="meta-card"><div class="label">Core under test</div><div class="value"><code>core/pipeline</code> — 5-stage IF&middot;ID&middot;EX&middot;MEM&middot;WB</div></div>
+    <div class="meta-card"><div class="label">License</div><div class="value">BSD-3-Clause</div></div>
+    <div class="meta-card"><div class="label">Simulator</div><div class="value">Verilator 5.020</div></div>
+    <div class="meta-card"><div class="label">Cross toolchain</div><div class="value">riscv64-unknown-elf-gcc 13.2.0</div></div>
+    <div class="meta-card"><div class="label">Test suite</div><div class="value">riscv-tests-derived RV32I ISA tests (37 cases)</div></div>
+    <div class="meta-card"><div class="label">Repo location</div><div class="value"><code>baseline/riscv-simple-sv</code> (git submodule)</div></div>
+  </div>
+
+  <div class="summary-banner">
+    <span class="count">37 / 37</span>
+    <span>RV32I ISA tests PASS on the pipelined core</span>
+  </div>
+
+  <div class="note">
+    <strong>Lint note:</strong> Verilator reports a non-fatal <code>UNOPTFLAT</code> warning on <code>branch_status</code> (circular combinational path through <code>pipeline_control.sv</code> / <code>pipeline_datapath.sv</code>). This did not affect simulation correctness — all 37 tests still pass — but is worth a look before using this core's branch-handling style as a direct structural reference, since QUADRA's own branch-flush design is different (see <code>DESIGN_STATIC.md</code>).
+  </div>
+
+  <table>
+    <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>add</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>addi</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>and</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>andi</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>auipc</td><td class="cat">U-type</td><td class="status">PASS</td></tr>
+      <tr><td>beq</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>bge</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>bgeu</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>blt</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>bltu</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>bne</td><td class="cat">Branch</td><td class="status">PASS</td></tr>
+      <tr><td>jal</td><td class="cat">Jump</td><td class="status">PASS</td></tr>
+      <tr><td>jalr</td><td class="cat">Jump</td><td class="status">PASS</td></tr>
+      <tr><td>lb</td><td class="cat">Load</td><td class="status">PASS</td></tr>
+      <tr><td>lbu</td><td class="cat">Load</td><td class="status">PASS</td></tr>
+      <tr><td>lh</td><td class="cat">Load</td><td class="status">PASS</td></tr>
+      <tr><td>lhu</td><td class="cat">Load</td><td class="status">PASS</td></tr>
+      <tr><td>lui</td><td class="cat">U-type</td><td class="status">PASS</td></tr>
+      <tr><td>lw</td><td class="cat">Load</td><td class="status">PASS</td></tr>
+      <tr><td>or</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>ori</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sb</td><td class="cat">Store</td><td class="status">PASS</td></tr>
+      <tr><td>sh</td><td class="cat">Store</td><td class="status">PASS</td></tr>
+      <tr><td>simple</td><td class="cat">Smoke test</td><td class="status">PASS</td></tr>
+      <tr><td>sll</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>slli</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>slt</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>slti</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sltiu</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sltu</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sra</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>srai</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>srl</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>srli</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sub</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>sw</td><td class="cat">Store</td><td class="status">PASS</td></tr>
+      <tr><td>xor</td><td class="cat">R-type ALU</td><td class="status">PASS</td></tr>
+      <tr><td>xori</td><td class="cat">I-type ALU</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    Build/run commands: <code>cd tests &amp;&amp; make</code> → <code>cd testbench/pipeline &amp;&amp; make build</code>, executed under WSL (Ubuntu 24.04). Toolchain installed via <code>apt</code>: <code>verilator g++ srecord gcc-riscv64-unknown-elf yosys</code>.
+  </footer>
+</main>
+</body>
+</html>
