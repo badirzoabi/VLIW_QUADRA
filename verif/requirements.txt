@@ -1,1 +1,11 @@
-cocotb==2.1.0
+# Pin depends on the installed Verilator version:
+#   - Verilator >= 5.036: cocotb==2.1.0 works.
+#   - Verilator <  5.036 (e.g. 5.020, as found pre-installed in the WSL
+#     environment used to self-check this suite): cocotb==2.1.0's VPI/FLI
+#     layer is incompatible; use cocotb==1.9.2 instead, which this suite
+#     was actually self-checked against end-to-end.
+#
+# Check your Verilator version first (`verilator --version`) and install
+# the matching cocotb before running `make` in verif/cocotb.
+cocotb==1.9.2
+# cocotb==2.1.0  # use this instead if Verilator >= 5.036

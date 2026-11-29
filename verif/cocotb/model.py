@@ -24,7 +24,7 @@ decoded here (ALU-class ops, loads, stores). No branches/jumps -- the
 randomized test is a straight-line program by construction.
 """
 
-from isa import OP, OP_IMM, LOAD, STORE, sign_extend, MASK32
+from isa import OP, OP_IMM, LOAD, STORE, LUI_OP, sign_extend, MASK32
 
 
 class Memory:
@@ -124,6 +124,12 @@ class RefModel:
                 self.mem.write(addr, self._get(rs2))
             else:
                 raise ValueError(f"unhandled STORE funct3={funct3:03b}")
+
+        elif opcode == LUI_OP:
+            # li()/li_bundles() (used to materialize base-pointer registers
+            # wider than a 12-bit immediate) expands to LUI+ADDI -- the
+            # reference model needs to execute the LUI half too.
+            self._set(rd, (word & 0xFFFFF000) & MASK32)
 
         else:
             raise ValueError(f"unhandled opcode {opcode:07b}")

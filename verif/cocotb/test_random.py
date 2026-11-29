@@ -100,11 +100,16 @@ async def test_random_alu_program_matches_reference_model(dut):
     prog = _gen_random_program(rng, n_bundles)
 
     # Dump every register to memory at the end so the whole architectural
-    # state is observable (strategy 1 in DUT_INTERFACE.md).
-    dump_bundles = []
+    # state is observable (strategy 1 in DUT_INTERFACE.md). x27 is used by
+    # no instruction the generator emits (it only ever touches x1..x16),
+    # so it's safe to dedicate as the dump base pointer. LW/SW immediates
+    # are only 12 bits, so DUMP_BASE (0xF000) must be materialized via
+    # LUI+ADDI (isa.li), never passed as a raw immediate off x0.
+    DUMP_BASE_REG = 27
+    dump_bundles = list(isa.li_bundles(DUMP_BASE_REG, DUMP_BASE))
     for i in range(0, NUM_REGS, 4):
         group = list(range(i + 1, min(i + 5, NUM_REGS + 1)))
-        slots = [isa.sw(0, r, DUMP_BASE + 4 * (r - 1)) for r in group]
+        slots = [isa.sw(DUMP_BASE_REG, r, 4 * (r - 1)) for r in group]
         while len(slots) < 4:
             slots.append(None)
         dump_bundles.append(isa.bundle(*slots))
@@ -141,10 +146,12 @@ async def test_random_load_store_program_matches_reference_model(dut):
     h = await _setup(dut)
     rng = random.Random(0xBADA55)
 
-    prog = []
     # x1 = SCRATCH_MEM_BASE (base pointer), set up front, used everywhere
     # after with plenty of separation (plain RF read, no forwarding needed).
-    prog.append(isa.bundle(isa.addi(1, 0, SCRATCH_MEM_BASE)))
+    # LW/SW immediates are only 12 bits, so SCRATCH_MEM_BASE (0x5000) must
+    # be materialized via LUI+ADDI (isa.li), never passed as a raw
+    # immediate off x0 -- see isa.li() / verif/DUT_INTERFACE.md.
+    prog = list(isa.li_bundles(1, SCRATCH_MEM_BASE))
     prog += [isa.bundle() for _ in range(3)]
 
     # Seed scratch memory with known values via 1 store per bundle (store

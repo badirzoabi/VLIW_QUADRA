@@ -19,16 +19,25 @@ Covered:
   - forward Bxx, baseline (never predicted): 2-bundle squash when taken,
     0-bundle squash when not taken
   - JAL / JALR: baseline, always-taken, 2-bundle squash
+
+All absolute data-memory addresses in this file are reached through
+BASE_REG (materialized once per test via LUI+ADDI, at imem addresses
+0x00/0x10 -- every test's "real" program therefore starts at 0x20).
+SW/LW immediates are only 12 bits, so POISON_ADDR (0x9000) or any other
+>12-bit constant can never be a raw immediate off x0 (see
+verif/DUT_INTERFACE.md and isa.li()); every result address below is kept
+within +/-2047 of POISON_ADDR so the same BASE_REG covers it too.
 """
 
 import cocotb
-from cocotb.triggers import RisingEdge, ReadOnly
 
 import isa
 from harness import Harness
 
 POISON_ADDR = 0x9000
 SENTINEL = 0xDEADBEEF
+BASE_REG = 28
+PROG_START = 0x20  # 0x00/0x10 reserved for LUI/ADDI materializing BASE_REG
 
 
 async def _setup(dut):
@@ -40,10 +49,26 @@ async def _setup(dut):
     return h
 
 
+def _base_setup():
+    """LUI+ADDI at imem 0x00/0x10, loading BASE_REG = POISON_ADDR."""
+    lui_w, addi_w = isa.li(BASE_REG, POISON_ADDR)
+    return {0x00: isa.bundle(lui_w), 0x10: isa.bundle(addi_w)}
+
+
 def poison_bundle():
     """A bundle whose execution is architecturally observable and wrong:
     clobbers the sentinel. Any squashed bundle must never run this."""
-    return isa.bundle(isa.sw(0, 0, POISON_ADDR))
+    return isa.bundle(isa.sw(BASE_REG, 0, 0))
+
+
+def result_store(data_reg, offset):
+    """Store data_reg to POISON_ADDR+offset (offset must fit in +/-2047)."""
+    return isa.sw(BASE_REG, data_reg, offset)
+
+
+def _load(h, prog):
+    for addr, b in prog.items():
+        h.set_imem(addr, b)
 
 
 @cocotb.test()
@@ -62,30 +87,28 @@ async def test_backward_branch_predicted_common_case_1_bundle_squash(dut):
     the two: it must end up incremented exactly once (on exit only), not
     zero times (over-squashing) and not 3 times (squash missing)."""
     h = await _setup(dut)
-    # i starts at 3, loop decrements to 0 and exits (BNE x5,x0 -> taken
-    # while x5 != 0).
-    LOOP_TOP = 0x40
-    BRANCH = LOOP_TOP + 0x20          # 0x60
-    FALLTHROUGH = BRANCH + 0x10       # 0x70 -- squashed on taken iters, executed once on exit
-    prog = {
-        0x00: isa.bundle(isa.addi(5, 0, 3)),            # i = 3
-        0x10: isa.bundle(isa.addi(6, 0, 0), isa.addi(7, 0, 0)),  # acc = 0; exit_count = 0
-        0x20: isa.bundle(isa.jal(1, LOOP_TOP - 0x20)),   # enter loop
-        0x30: poison_bundle(),                            # never reached
-        LOOP_TOP:        isa.bundle(isa.addi(6, 6, 1)),             # acc++
-        LOOP_TOP + 0x10: isa.bundle(isa.addi(5, 5, -1)),             # i--
-        BRANCH:          isa.branch_alone_bundle(isa.bne(5, 0, LOOP_TOP - BRANCH)),
-        FALLTHROUGH:     isa.bundle(isa.addi(7, 7, 1)),              # exit_count++ (correct landing)
-        FALLTHROUGH + 0x10: isa.bundle(isa.sw(0, 6, 0xA000), isa.sw(0, 7, 0xA004)),
-    }
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+    LOOP_TOP = PROG_START + 0x40
+    BRANCH = LOOP_TOP + 0x20
+    FALLTHROUGH = BRANCH + 0x10       # squashed on taken iters, executed once on exit
+    prog = _base_setup()
+    prog.update({
+        PROG_START:        isa.bundle(isa.addi(5, 0, 3)),            # i = 3
+        PROG_START + 0x10: isa.bundle(isa.addi(6, 0, 0), isa.addi(7, 0, 0)),  # acc=0; exit_count=0
+        PROG_START + 0x20: isa.bundle(isa.jal(1, LOOP_TOP - (PROG_START + 0x20))),
+        PROG_START + 0x30: poison_bundle(),                            # never reached
+        LOOP_TOP:          isa.bundle(isa.addi(6, 6, 1)),             # acc++
+        LOOP_TOP + 0x10:   isa.bundle(isa.addi(5, 5, -1)),             # i--
+        BRANCH:            isa.branch_alone_bundle(isa.bne(5, 0, LOOP_TOP - BRANCH)),
+        FALLTHROUGH:       isa.bundle(isa.addi(7, 7, 1)),              # exit_count++ (correct landing)
+        FALLTHROUGH + 0x10: isa.bundle(result_store(6, 0x100), result_store(7, 0x104)),
+    })
+    _load(h, prog)
 
     await h.step(60)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "unrelated poison bundle executed"
-    acc = h.get_dmem_word(0xA000)
-    exit_count = h.get_dmem_word(0xA004)
+    acc = h.get_dmem_word(POISON_ADDR + 0x100)
+    exit_count = h.get_dmem_word(POISON_ADDR + 0x104)
     assert acc == 3, f"loop did not execute the expected 3 iterations: acc={acc}"
     assert exit_count == 1, (
         f"branch fall-through executed {exit_count} times, expected exactly 1 "
@@ -106,25 +129,25 @@ async def test_backward_branch_mispredict_loop_exit_2_bundle_squash(dut):
     would become 2 instead of 1); execution must also resume at the
     correct fall-through (PC_branch+16)."""
     h = await _setup(dut)
-    LOOP_TOP = 0x40
-    BRANCH = LOOP_TOP + 0x20          # 0x60
-    FALLTHROUGH = BRANCH + 0x10       # 0x70 -- correct landing after loop exit
-    prog = {
-        0x00: isa.bundle(isa.addi(5, 0, 1)),            # i = 1 -> exits on first try
-        0x10: isa.bundle(isa.addi(6, 0, 0)),
-        0x20: isa.bundle(isa.jal(1, LOOP_TOP - 0x20)),
-        0x30: poison_bundle(),
-        LOOP_TOP:        isa.bundle(isa.addi(6, 6, 1)),
-        LOOP_TOP + 0x10: isa.bundle(isa.addi(5, 5, -1)),         # i becomes 0 here
-        BRANCH:          isa.branch_alone_bundle(isa.bne(5, 0, LOOP_TOP - BRANCH)),  # not taken this time
-        FALLTHROUGH:     isa.bundle(isa.sw(0, 6, 0xA010)),       # correct path after exit
-    }
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+    LOOP_TOP = PROG_START + 0x40
+    BRANCH = LOOP_TOP + 0x20
+    FALLTHROUGH = BRANCH + 0x10       # correct landing after loop exit
+    prog = _base_setup()
+    prog.update({
+        PROG_START:        isa.bundle(isa.addi(5, 0, 1)),  # i = 1 -> exits on first try
+        PROG_START + 0x10: isa.bundle(isa.addi(6, 0, 0)),
+        PROG_START + 0x20: isa.bundle(isa.jal(1, LOOP_TOP - (PROG_START + 0x20))),
+        PROG_START + 0x30: poison_bundle(),
+        LOOP_TOP:          isa.bundle(isa.addi(6, 6, 1)),
+        LOOP_TOP + 0x10:   isa.bundle(isa.addi(5, 5, -1)),         # i becomes 0 here
+        BRANCH:            isa.branch_alone_bundle(isa.bne(5, 0, LOOP_TOP - BRANCH)),  # not taken
+        FALLTHROUGH:       isa.bundle(result_store(6, 0x110)),     # correct path after exit
+    })
+    _load(h, prog)
 
     await h.step(60)
 
-    acc = h.get_dmem_word(0xA010)
+    acc = h.get_dmem_word(POISON_ADDR + 0x110)
     assert acc == 1, (
         f"loop exit: acc={acc}, expected 1 -- a value of 2 means the "
         f"mispredicted loop-body re-fetch was not squashed (2-bundle "
@@ -138,22 +161,22 @@ async def test_forward_branch_taken_2_bundle_squash(dut):
     that resolves taken squashes 2 bundles (SPEC.md section 8, 'Baseline
     mechanism')."""
     h = await _setup(dut)
-    BR = 0x00
-    TARGET = 0x50
-    prog = {
+    BR = PROG_START
+    TARGET = PROG_START + 0x50
+    prog = _base_setup()
+    prog.update({
         BR: isa.branch_alone_bundle(isa.beq(0, 0, TARGET - BR)),  # always taken (x0==x0)
         BR + 0x10: poison_bundle(),
         BR + 0x20: poison_bundle(),
-        TARGET: isa.bundle(isa.sw(0, 0, 0xA020)),  # landing: clears to a known non-poison value
-    }
-    h.set_dmem_word(0xA020, 0x1)
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+        TARGET: isa.bundle(result_store(0, 0x120)),  # landing: clears to a known non-poison value
+    })
+    h.set_dmem_word(POISON_ADDR + 0x120, 0x1)
+    _load(h, prog)
 
     await h.step(30)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "forward-taken branch's 2-bundle squash failed"
-    assert h.get_dmem_word(0xA020) == 0, "did not land on branch_target"
+    assert h.get_dmem_word(POISON_ADDR + 0x120) == 0, "did not land on branch_target"
 
 
 @cocotb.test()
@@ -162,19 +185,21 @@ async def test_forward_branch_not_taken_0_squash(dut):
     sequential fall-through was already correct, nothing should be
     discarded."""
     h = await _setup(dut)
-    BR = 0x00
-    TARGET = 0x50  # never reached
-    prog = {
+    BR = PROG_START
+    TARGET = PROG_START + 0x50  # never reached
+    prog = _base_setup()
+    prog.update({
         BR: isa.branch_alone_bundle(isa.bne(0, 0, TARGET - BR)),  # BNE x0,x0: never taken
-        BR + 0x10: isa.bundle(isa.sw(0, 0, 0xA030)),               # fall-through: MUST execute
-    }
-    h.set_dmem_word(0xA030, SENTINEL)
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+        BR + 0x10: isa.bundle(result_store(0, 0x130)),             # fall-through: MUST execute
+    })
+    h.set_dmem_word(POISON_ADDR + 0x130, SENTINEL)
+    _load(h, prog)
 
     await h.step(20)
 
-    assert h.get_dmem_word(0xA030) == 0, "not-taken branch's fall-through did not execute (spurious squash)"
+    assert h.get_dmem_word(POISON_ADDR + 0x130) == 0, (
+        "not-taken branch's fall-through did not execute (spurious squash)"
+    )
 
 
 @cocotb.test()
@@ -182,21 +207,21 @@ async def test_jal_always_2_bundle_squash(dut):
     """JAL is unconditionally taken; baseline mechanism applies (2-bundle
     squash), per SPEC.md section 8 scope note."""
     h = await _setup(dut)
-    JAL_PC = 0x00
-    TARGET = 0x60
-    prog = {
+    JAL_PC = PROG_START
+    TARGET = PROG_START + 0x60
+    prog = _base_setup()
+    prog.update({
         JAL_PC: isa.branch_alone_bundle(isa.jal(1, TARGET - JAL_PC)),
         JAL_PC + 0x10: poison_bundle(),
         JAL_PC + 0x20: poison_bundle(),
-        TARGET: isa.bundle(isa.sw(0, 1, 0xA040)),  # confirm we actually got here + ra value
-    }
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+        TARGET: isa.bundle(result_store(1, 0x140)),  # confirm we got here + ra value
+    })
+    _load(h, prog)
 
     await h.step(30)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JAL's 2-bundle squash failed"
-    assert h.get_dmem_word(0xA040) == JAL_PC + 4
+    assert h.get_dmem_word(POISON_ADDR + 0x140) == JAL_PC + 4
 
 
 @cocotb.test()
@@ -204,19 +229,19 @@ async def test_jalr_always_2_bundle_squash(dut):
     """JALR is unconditionally taken; baseline mechanism applies (2-bundle
     squash)."""
     h = await _setup(dut)
-    JALR_PC = 0x100
-    TARGET = 0x180
-    prog = {
-        0x00: isa.bundle(isa.addi(5, 0, TARGET - 0x20)),
-        JALR_PC: isa.branch_alone_bundle(isa.jalr(2, 5, 0x20)),
+    JALR_PC = PROG_START + 0x100
+    TARGET = PROG_START + 0x180
+    prog = _base_setup()
+    prog.update({
+        PROG_START: isa.bundle(isa.addi(5, 0, TARGET - 0x40)),
+        JALR_PC: isa.branch_alone_bundle(isa.jalr(2, 5, 0x40)),
         JALR_PC + 0x10: poison_bundle(),
         JALR_PC + 0x20: poison_bundle(),
-        TARGET: isa.bundle(isa.sw(0, 2, 0xA050)),
-    }
-    for addr, b in prog.items():
-        h.set_imem(addr, b)
+        TARGET: isa.bundle(result_store(2, 0x150)),
+    })
+    _load(h, prog)
 
-    await h.step(40)
+    await h.step(60)
 
     assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "JALR's 2-bundle squash failed"
-    assert h.get_dmem_word(0xA050) == JALR_PC + 4
+    assert h.get_dmem_word(POISON_ADDR + 0x150) == JALR_PC + 4

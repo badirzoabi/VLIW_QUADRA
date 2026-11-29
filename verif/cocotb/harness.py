@@ -15,7 +15,7 @@ traces back to SPEC.md and is documented in DUT_INTERFACE.md.
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, Edge, ReadOnly, Timer
+from cocotb.triggers import RisingEdge, ReadOnly, NextTimeStep
 
 from isa import NOP_WORD, bundle
 
@@ -57,21 +57,52 @@ class Harness:
     # -------------------------------------------------------- imem driver --
     async def _imem_driver(self):
         dut = self.dut
-        # Drive once immediately, then re-drive on every value change.
+        # Drive once immediately (covers combinational reads before the
+        # first clock edge), then re-drive after every clock edge.
+        #
+        # Deliberately NOT keyed off Edge(if_addr): if_addr can hold the
+        # same value (typically 0) across the whole reset phase and
+        # across a test's load_program() call, in which case an
+        # Edge-triggered driver would never re-sample the dict after it
+        # gets populated, silently serving stale (empty-dict / NOP)
+        # content for that address forever. Refreshing on every clock
+        # edge instead means the dict is always re-read with its current
+        # contents, regardless of when load_program()/set_imem() was
+        # called relative to simulation time.
+        addr = int(dut.if_addr.value) & 0xFFFFFFF0
+        dut.if_data.value = self.imem.get(addr, NOP_BUNDLE)
         while True:
+            # ReadOnly() (not a bare RisingEdge) is what actually guarantees
+            # if_addr has reached its final, fully-settled post-edge value:
+            # an empirically-confirmed case showed a bare `await
+            # RisingEdge(clk)` sometimes reading if_addr BEFORE the
+            # clocked process's own NBA update to pc had propagated through
+            # the combinational `assign if_addr = pc`, serving this cycle's
+            # fetch with the PREVIOUS address's content one full cycle late.
+            # Writes are forbidden during the read-only phase itself, so the
+            # actual `if_data` write is deferred to the NextTimeStep (still
+            # well before the following posedge).
+            await RisingEdge(dut.clk)
+            await ReadOnly()
             addr = int(dut.if_addr.value) & 0xFFFFFFF0
-            dut.if_data.value = self.imem.get(addr, NOP_BUNDLE)
-            await Edge(dut.if_addr)
+            data = self.imem.get(addr, NOP_BUNDLE)
+            await NextTimeStep()
+            dut.if_data.value = data
 
     # -------------------------------------------------------- dmem driver --
     async def _dmem_port_driver(self, i):
         dut = self.dut
         addr_sig = getattr(dut, f"dmem_addr_{i}")
         rdata_sig = getattr(dut, f"dmem_rdata_{i}")
+        a = int(addr_sig.value) & 0xFFFFFFFC
+        rdata_sig.value = self.dmem.get(a, 0)
         while True:
+            await RisingEdge(dut.clk)
+            await ReadOnly()
             a = int(addr_sig.value) & 0xFFFFFFFC
-            rdata_sig.value = self.dmem.get(a, 0)
-            await Edge(addr_sig)
+            data = self.dmem.get(a, 0)
+            await NextTimeStep()
+            rdata_sig.value = data
 
     # ------------------------------------------------------- write capture --
     async def _write_capture(self):

@@ -43,6 +43,7 @@ module quadra_top (
   localparam logic [6:0] OP_BRANCH = 7'b1100011;
   localparam logic [6:0] OP_JAL    = 7'b1101111;
   localparam logic [6:0] OP_JALR   = 7'b1100111;
+  localparam logic [6:0] OP_LUI    = 7'b0110111;
 
   localparam logic [127:0] NOP_BUNDLE = {4{32'h00000013}};
 
@@ -61,6 +62,7 @@ module quadra_top (
     logic        is_branch;
     logic        is_jal;
     logic        is_jalr;
+    logic        is_lui;
   } decode_t;
 
   function automatic decode_t decode_word(logic [31:0] w);
@@ -99,6 +101,10 @@ module quadra_top (
         d.is_jalr = 1'b1;
         d.imm = {{20{w[31]}}, w[31:20]};
       end
+      OP_LUI: begin
+        d.is_lui = 1'b1;
+        d.imm = {w[31:12], 12'b0};  // already the full 32-bit result value
+      end
       default: ; // unrecognized -> treated as inert (NOP-like)
     endcase
     return d;
@@ -123,6 +129,8 @@ module quadra_top (
         3'b111: res = a & bb;
         default: res = 32'h0;
       endcase
+    end else if (d.is_lui) begin
+      res = d.imm;
     end
     return res;
   endfunction
@@ -145,6 +153,7 @@ module quadra_top (
     logic        is_store;
     logic        is_op;
     logic        is_opimm;
+    logic        is_lui;
     logic [2:0]  funct3;
     logic [6:0]  funct7;
   } slot_ex_t;
@@ -300,6 +309,7 @@ module quadra_top (
       ex_dd[i] = '0;
       ex_dd[i].is_op    = exL_slot[i].is_op;
       ex_dd[i].is_opimm = exL_slot[i].is_opimm;
+      ex_dd[i].is_lui   = exL_slot[i].is_lui;
       ex_dd[i].imm      = exL_slot[i].imm;
       ex_dd[i].funct3   = exL_slot[i].funct3;
       ex_dd[i].funct7   = exL_slot[i].funct7;
@@ -367,11 +377,12 @@ module quadra_top (
           s.imm     = id_slot_dec[i].imm;
           s.opA_id  = rf_read_bypassed(id_slot_dec[i].rs1);
           s.opB_id  = rf_read_bypassed(id_slot_dec[i].rs2);
-          s.is_alu  = (id_slot_dec[i].is_op || id_slot_dec[i].is_opimm) && (id_slot_dec[i].rd != 5'd0) && !id_branch_alone;
+          s.is_alu  = (id_slot_dec[i].is_op || id_slot_dec[i].is_opimm || id_slot_dec[i].is_lui) && (id_slot_dec[i].rd != 5'd0) && !id_branch_alone;
           s.is_load = id_slot_dec[i].is_load && !id_branch_alone;
           s.is_store= id_slot_dec[i].is_store && !id_branch_alone;
           s.is_op   = id_slot_dec[i].is_op;
           s.is_opimm= id_slot_dec[i].is_opimm;
+          s.is_lui  = id_slot_dec[i].is_lui;
           s.funct3  = id_slot_dec[i].funct3;
           s.funct7  = id_slot_dec[i].funct7;
           exL_slot[i] <= s;

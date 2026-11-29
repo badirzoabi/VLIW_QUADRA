@@ -19,6 +19,10 @@ import isa
 from harness import Harness
 
 BASE = 0x1000  # scratch data memory region for this file's SW targets
+BASE_REG = 28   # dedicated pointer register, materialized via LUI+ADDI
+                # (SW/LW immediates are only 12 bits -- BASE itself does not
+                # fit, so every dump in this file stores through BASE_REG
+                # with a small offset, never as a raw immediate off x0).
 
 
 async def _setup(dut):
@@ -27,6 +31,10 @@ async def _setup(dut):
     h.start_memory_drivers()
     await h.reset()
     return h
+
+
+def _li_base():
+    return isa.li_bundles(BASE_REG, BASE)
 
 
 async def _run_and_drain(h, bundles, base_addr=0x0, drain_cycles=8):
@@ -64,12 +72,12 @@ async def test_rf_read_port_binding_per_slot(dut):
         slot3=isa.add(14, 7, 8),   # x14 = x7+x8  = 150
     )
     dump = isa.bundle(
-        slot0=isa.sw(0, 11, BASE + 0),
-        slot1=isa.sw(0, 12, BASE + 4),
-        slot2=isa.sw(0, 13, BASE + 8),
-        slot3=isa.sw(0, 14, BASE + 12),
+        slot0=isa.sw(BASE_REG, 11, 0),
+        slot1=isa.sw(BASE_REG, 12, 4),
+        slot2=isa.sw(BASE_REG, 13, 8),
+        slot3=isa.sw(BASE_REG, 14, 12),
     )
-    prog = seed + filler + [compute] + [isa.bundle() for _ in range(4)] + [dump]
+    prog = _li_base() + seed + filler + [compute] + [isa.bundle() for _ in range(4)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=8)
 
     assert h.get_dmem_word(BASE + 0) == 30
@@ -90,8 +98,8 @@ async def test_wb_to_d_bypass_3_bundles_behind(dut):
     b1 = isa.bundle(isa.addi(10, 0, 1))          # bundle 1 (filler, ID@1..)
     b2 = isa.bundle(isa.addi(10, 10, 1))         # bundle 2 (filler)
     consumer = isa.bundle(isa.add(20, 9, 0))     # bundle 3: x20 = x9 (+0)
-    dump = isa.bundle(isa.sw(0, 20, BASE + 0x40))
-    prog = [producer, b1, b2, consumer] + [isa.bundle() for _ in range(3)] + [dump]
+    dump = isa.bundle(isa.sw(BASE_REG, 20, 0x40))
+    prog = _li_base() + [producer, b1, b2, consumer] + [isa.bundle() for _ in range(3)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
 
     val = h.get_dmem_word(BASE + 0x40)
@@ -114,8 +122,8 @@ async def test_wb_to_d_bypass_two_ports_same_register(dut):
     b2 = isa.bundle()
     # slot0: x21 = x9 + x9 ; slot1: x22 = x9 + 0  -- both read x9.
     consumer = isa.bundle(slot0=isa.add(21, 9, 9), slot1=isa.add(22, 9, 0))
-    dump = isa.bundle(slot0=isa.sw(0, 21, BASE + 0x50), slot1=isa.sw(0, 22, BASE + 0x54))
-    prog = [producer, b1, b2, consumer] + [isa.bundle() for _ in range(3)] + [dump]
+    dump = isa.bundle(slot0=isa.sw(BASE_REG, 21, 0x50), slot1=isa.sw(BASE_REG, 22, 0x54))
+    prog = _li_base() + [producer, b1, b2, consumer] + [isa.bundle() for _ in range(3)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
 
     assert h.get_dmem_word(BASE + 0x50) == 0x77 * 2

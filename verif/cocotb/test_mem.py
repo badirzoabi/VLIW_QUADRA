@@ -37,7 +37,7 @@ async def test_all_load_bundle(dut):
     h = await _setup(dut)
     for i in range(4):
         h.set_dmem_word(BASE + 0x00 + 4 * i, 0xA0 + i)
-    setup_base = isa.bundle(isa.addi(1, 0, BASE))
+    setup_base = isa.li_bundles(1, BASE)  # x1 = BASE (SW/LW offsets are 12-bit only)
     loads = isa.bundle(
         slot0=isa.lw(11, 1, 0x00),
         slot1=isa.lw(12, 1, 0x04),
@@ -45,12 +45,12 @@ async def test_all_load_bundle(dut):
         slot3=isa.lw(14, 1, 0x0C),
     )
     dump = isa.bundle(
-        slot0=isa.sw(0, 11, BASE + 0x100),
-        slot1=isa.sw(0, 12, BASE + 0x104),
-        slot2=isa.sw(0, 13, BASE + 0x108),
-        slot3=isa.sw(0, 14, BASE + 0x10C),
+        slot0=isa.sw(1, 11, 0x100),
+        slot1=isa.sw(1, 12, 0x104),
+        slot2=isa.sw(1, 13, 0x108),
+        slot3=isa.sw(1, 14, 0x10C),
     )
-    prog = [setup_base, isa.bundle(), loads] + [isa.bundle() for _ in range(3)] + [dump]
+    prog = setup_base + [isa.bundle(), loads] + [isa.bundle() for _ in range(3)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     for i in range(4):
         assert h.get_dmem_word(BASE + 0x100 + 4 * i) == 0xA0 + i
@@ -60,7 +60,7 @@ async def test_all_load_bundle(dut):
 async def test_all_store_bundle(dut):
     """4 stores in one bundle, 4 disjoint addresses, one per port."""
     h = await _setup(dut)
-    setup_base = isa.bundle(isa.addi(1, 0, BASE))
+    setup_base = isa.li_bundles(1, BASE)
     setup_vals = isa.bundle(
         slot0=isa.addi(11, 0, 0xB0),
         slot1=isa.addi(12, 0, 0xB1),
@@ -73,7 +73,7 @@ async def test_all_store_bundle(dut):
         slot2=isa.sw(1, 13, 0x208),
         slot3=isa.sw(1, 14, 0x20C),
     )
-    prog = [setup_base, setup_vals, isa.bundle(), stores] + [isa.bundle() for _ in range(4)]
+    prog = setup_base + [setup_vals, isa.bundle(), stores] + [isa.bundle() for _ in range(4)]
     await _run_and_drain(h, prog, drain_cycles=4)
     for i in range(4):
         assert h.get_dmem_word(BASE + 0x200 + 4 * i) == 0xB0 + i
@@ -86,15 +86,15 @@ async def test_load_store_pairs_bundle(dut):
     h = await _setup(dut)
     h.set_dmem_word(BASE + 0x300, 0xC0)
     h.set_dmem_word(BASE + 0x304, 0xC1)
-    setup_base = isa.bundle(isa.addi(1, 0, BASE), isa.addi(2, 0, 0x55))
+    setup_base = isa.li_bundles(1, BASE) + [isa.bundle(isa.addi(2, 0, 0x55))]
     mixed = isa.bundle(
         slot0=isa.lw(11, 1, 0x300),
         slot1=isa.lw(12, 1, 0x304),
         slot2=isa.sw(1, 2, 0x310),
         slot3=isa.sw(1, 2, 0x314),
     )
-    dump = isa.bundle(slot0=isa.sw(0, 11, BASE + 0x320), slot1=isa.sw(0, 12, BASE + 0x324))
-    prog = [setup_base, isa.bundle(), mixed] + [isa.bundle() for _ in range(3)] + [dump]
+    dump = isa.bundle(slot0=isa.sw(1, 11, 0x320), slot1=isa.sw(1, 12, 0x324))
+    prog = setup_base + [isa.bundle(), mixed] + [isa.bundle() for _ in range(3)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x320) == 0xC0
     assert h.get_dmem_word(BASE + 0x324) == 0xC1
@@ -109,15 +109,15 @@ async def test_store_load_pairs_bundle(dut):
     h = await _setup(dut)
     h.set_dmem_word(BASE + 0x400, 0xD0)
     h.set_dmem_word(BASE + 0x404, 0xD1)
-    setup_base = isa.bundle(isa.addi(1, 0, BASE), isa.addi(2, 0, 0x66))
+    setup_base = isa.li_bundles(1, BASE) + [isa.bundle(isa.addi(2, 0, 0x66))]
     mixed = isa.bundle(
         slot0=isa.sw(1, 2, 0x410),
         slot1=isa.sw(1, 2, 0x414),
         slot2=isa.lw(13, 1, 0x400),
         slot3=isa.lw(14, 1, 0x404),
     )
-    dump = isa.bundle(slot0=isa.sw(0, 13, BASE + 0x420), slot1=isa.sw(0, 14, BASE + 0x424))
-    prog = [setup_base, isa.bundle(), mixed] + [isa.bundle() for _ in range(3)] + [dump]
+    dump = isa.bundle(slot0=isa.sw(1, 13, 0x420), slot1=isa.sw(1, 14, 0x424))
+    prog = setup_base + [isa.bundle(), mixed] + [isa.bundle() for _ in range(3)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x410) == 0x66
     assert h.get_dmem_word(BASE + 0x414) == 0x66
@@ -135,11 +135,11 @@ async def test_load_latency_wb_fwd_two_bundles_behind(dut):
     design.)"""
     h = await _setup(dut)
     h.set_dmem_word(BASE + 0x500, 0x12345678)
-    setup_base = isa.bundle(isa.addi(1, 0, BASE))
+    setup_base = isa.li_bundles(1, BASE)
     load = isa.bundle(isa.lw(9, 1, 0x500))
     filler = isa.bundle(isa.addi(20, 0, 1))
     consumer = isa.bundle(isa.addi(10, 9, 0))  # x10 = x9, 2 bundles behind the load
-    dump = isa.bundle(isa.sw(0, 10, BASE + 0x510))
-    prog = [setup_base, load, filler, consumer] + [isa.bundle() for _ in range(2)] + [dump]
+    dump = isa.bundle(isa.sw(1, 10, 0x510))
+    prog = setup_base + [load, filler, consumer] + [isa.bundle() for _ in range(2)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x510) == 0x12345678

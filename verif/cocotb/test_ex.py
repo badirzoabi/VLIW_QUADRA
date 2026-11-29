@@ -20,6 +20,8 @@ import isa
 from harness import Harness
 
 BASE = 0x2000
+BASE_REG = 28  # dedicated pointer register (SW/LW immediates are only 12
+               # bits -- BASE itself does not fit as a raw offset off x0)
 
 
 async def _setup(dut):
@@ -28,6 +30,10 @@ async def _setup(dut):
     h.start_memory_drivers()
     await h.reset()
     return h
+
+
+def _li_base():
+    return isa.li_bundles(BASE_REG, BASE)
 
 
 async def _run_and_drain(h, bundles, base_addr=0x0, drain_cycles=8):
@@ -43,8 +49,8 @@ async def test_mem_fwd_one_bundle_behind(dut):
     h = await _setup(dut)
     producer = isa.bundle(isa.addi(9, 0, 0x11))
     consumer = isa.bundle(isa.addi(10, 9, 1))   # x10 = x9 + 1, 1 bundle behind
-    dump = isa.bundle(isa.sw(0, 10, BASE + 0x00))
-    prog = [producer, consumer] + [isa.bundle() for _ in range(2)] + [dump]
+    dump = isa.bundle(isa.sw(BASE_REG, 10, 0x00))
+    prog = _li_base() + [producer, consumer] + [isa.bundle() for _ in range(2)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x00) == 0x12
 
@@ -58,8 +64,8 @@ async def test_wb_fwd_two_bundles_behind(dut):
     producer = isa.bundle(isa.addi(9, 0, 0x20))
     filler = isa.bundle(isa.addi(11, 0, 1))
     consumer = isa.bundle(isa.addi(10, 9, 1))   # x10 = x9+1, 2 bundles behind
-    dump = isa.bundle(isa.sw(0, 10, BASE + 0x10))
-    prog = [producer, filler, consumer] + [isa.bundle() for _ in range(2)] + [dump]
+    dump = isa.bundle(isa.sw(BASE_REG, 10, 0x10))
+    prog = _li_base() + [producer, filler, consumer] + [isa.bundle() for _ in range(2)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x10) == 0x21
 
@@ -76,8 +82,8 @@ async def test_mem_fwd_priority_over_wb_fwd(dut):
     prod_a = isa.bundle(isa.addi(9, 0, 100))   # x9 = 100 (oldest)
     prod_b = isa.bundle(isa.addi(9, 0, 200))   # x9 = 200 (1 bundle before consumer)
     consumer = isa.bundle(isa.addi(10, 9, 0))  # x10 = x9
-    dump = isa.bundle(isa.sw(0, 10, BASE + 0x20))
-    prog = [prod_a, prod_b, consumer] + [isa.bundle() for _ in range(2)] + [dump]
+    dump = isa.bundle(isa.sw(BASE_REG, 10, 0x20))
+    prog = _li_base() + [prod_a, prod_b, consumer] + [isa.bundle() for _ in range(2)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     val = h.get_dmem_word(BASE + 0x20)
     assert val == 200, f"MEM_FWD should win over WB_FWD: got {val}, expected 200"
@@ -94,18 +100,21 @@ async def test_jal_return_address_and_target(dut):
     h = await _setup(dut)
     jal_pc = 0x100
     target = 0x140
+    lui_w, addi_w = isa.li(BASE_REG, BASE)
     prog = {
+        0x00: isa.bundle(lui_w),
+        0x10: isa.bundle(addi_w),
         jal_pc: isa.branch_alone_bundle(isa.jal(1, target - jal_pc)),
-        jal_pc + 0x10: isa.bundle(isa.sw(0, 0, BASE + 0x900)),  # poison: must be squashed
-        jal_pc + 0x20: isa.bundle(isa.sw(0, 0, BASE + 0x900)),  # poison: must be squashed
-        target: isa.bundle(isa.sw(1, 0, BASE + 0x30)),           # store ra (x1) for checking
+        jal_pc + 0x10: isa.bundle(isa.sw(BASE_REG, 0, 0x700)),  # poison: must be squashed
+        jal_pc + 0x20: isa.bundle(isa.sw(BASE_REG, 0, 0x700)),  # poison: must be squashed
+        target: isa.bundle(isa.sw(BASE_REG, 1, 0x30)),           # store ra (x1) for checking
     }
     for addr, b in prog.items():
         h.set_imem(addr, b)
-    h.set_dmem_word(BASE + 0x900, 0xDEADBEEF)  # sentinel: poison stores would clobber this with 0
-    await h.step(20)
+    h.set_dmem_word(BASE + 0x700, 0xDEADBEEF)  # sentinel: poison stores would clobber this with 0
+    await h.step(30)
 
-    assert h.get_dmem_word(BASE + 0x900) == 0xDEADBEEF, "poison fall-through bundle executed (squash missing)"
+    assert h.get_dmem_word(BASE + 0x700) == 0xDEADBEEF, "poison fall-through bundle executed (squash missing)"
     ra = h.get_dmem_word(BASE + 0x30)
     assert ra == jal_pc + 4, f"JAL return address wrong: got {ra:#x}, expected {jal_pc+4:#x}"
 
@@ -117,18 +126,21 @@ async def test_jalr_computed_target_and_return_address(dut):
     h = await _setup(dut)
     jalr_pc = 0x200
     target = 0x280
+    lui_w, addi_w = isa.li(BASE_REG, BASE)
     prog = {
-        0x000: isa.bundle(isa.addi(5, 0, target - 0x40)),  # x5 = target - 0x40 (base)
+        0x00: isa.bundle(lui_w),
+        0x10: isa.bundle(addi_w),
+        0x20: isa.bundle(isa.addi(5, 0, target - 0x40)),  # x5 = target - 0x40 (base)
         jalr_pc: isa.branch_alone_bundle(isa.jalr(2, 5, 0x40)),  # jump to x5+0x40 = target
-        jalr_pc + 0x10: isa.bundle(isa.sw(0, 0, BASE + 0x910)),  # poison
-        jalr_pc + 0x20: isa.bundle(isa.sw(0, 0, BASE + 0x910)),  # poison
-        target: isa.bundle(isa.sw(2, 0, BASE + 0x38)),
+        jalr_pc + 0x10: isa.bundle(isa.sw(BASE_REG, 0, 0x710)),  # poison
+        jalr_pc + 0x20: isa.bundle(isa.sw(BASE_REG, 0, 0x710)),  # poison
+        target: isa.bundle(isa.sw(BASE_REG, 2, 0x38)),
     }
     for addr, b in prog.items():
         h.set_imem(addr, b)
-    h.set_dmem_word(BASE + 0x910, 0xDEADBEEF)
-    await h.step(30)
+    h.set_dmem_word(BASE + 0x710, 0xDEADBEEF)
+    await h.step(40)
 
-    assert h.get_dmem_word(BASE + 0x910) == 0xDEADBEEF, "poison fall-through executed (JALR squash missing)"
+    assert h.get_dmem_word(BASE + 0x710) == 0xDEADBEEF, "poison fall-through executed (JALR squash missing)"
     ra = h.get_dmem_word(BASE + 0x38)
     assert ra == jalr_pc + 4, f"JALR return address wrong: got {ra:#x}, expected {jalr_pc+4:#x}"

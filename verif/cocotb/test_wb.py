@@ -15,6 +15,7 @@ import isa
 from harness import Harness
 
 BASE = 0x4000
+BASE_REG = 28  # SW immediates are only 12 bits; BASE itself does not fit
 
 
 async def _setup(dut):
@@ -45,8 +46,9 @@ async def test_x0_write_suppressed(dut):
         isa.bundle(isa.add(9, 0, 0)),          # x9 = x0 + x0, should be 0
         isa.bundle(),
         isa.bundle(),
-        isa.bundle(isa.sw(0, 9, BASE + 0x00)),
+        isa.bundle(isa.sw(BASE_REG, 9, 0x00)),
     ]
+    prog = isa.li_bundles(BASE_REG, BASE) + prog
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x00) == 0, "x0 write was not suppressed"
 
@@ -59,9 +61,10 @@ async def test_wb_commits_every_cycle_no_stalls(dut):
     one of these 8 values will be wrong/stale."""
     h = await _setup(dut)
     n = 8
-    prog = [isa.bundle(isa.addi(10 + i, 0, 0x30 + i)) for i in range(n)]
+    prog = isa.li_bundles(BASE_REG, BASE)
+    prog += [isa.bundle(isa.addi(10 + i, 0, 0x30 + i)) for i in range(n)]
     prog += [isa.bundle() for _ in range(6)]
-    dump = [isa.bundle(isa.sw(0, 10 + i, BASE + 0x10 + 4 * i)) for i in range(n)]
+    dump = [isa.bundle(isa.sw(BASE_REG, 10 + i, 0x10 + 4 * i)) for i in range(n)]
     prog += dump
     await _run_and_drain(h, prog, drain_cycles=8)
     for i in range(n):
@@ -83,7 +86,8 @@ async def test_cross_bundle_waw_program_order(dut):
         isa.bundle(),
         isa.bundle(),
         isa.bundle(),
-        isa.bundle(isa.sw(0, 9, BASE + 0x20)),
+        isa.bundle(isa.sw(BASE_REG, 9, 0x20)),
     ]
+    prog = isa.li_bundles(BASE_REG, BASE) + prog
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x20) == 2

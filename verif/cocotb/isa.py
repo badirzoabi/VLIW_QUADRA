@@ -235,6 +235,30 @@ def auipc(rd, imm20):
     return _u_type(imm20, rd, AUIPC_OP)
 
 
+def li(rd, imm32):
+    """Standard RV32I 'load immediate' 2-instruction idiom: LUI + ADDI.
+    Needed because I/S/B-type immediates (including LW/SW offsets) are
+    only 12 bits -- any test address/constant wider than +/-2047 must be
+    materialized into a register this way first, never passed directly
+    as an LW/SW offset from x0. Returns (lui_word, addi_word); the two
+    must land in different bundles (ADDI depends on LUI's result -- 1
+    bundle apart is enough, covered by MEM_FWD)."""
+    imm32 &= MASK32
+    lo = imm32 & 0xFFF
+    lo_signed = lo - 0x1000 if (lo & 0x800) else lo
+    hi = (imm32 - lo_signed) & MASK32
+    hi20 = (hi >> 12) & 0xFFFFF
+    return lui(rd, hi20), addi(rd, rd, lo_signed)
+
+
+def li_bundles(rd, imm32):
+    """li(), wrapped as 2 ready-to-splice bundles (LUI then ADDI, each
+    alone in its own bundle -- ADDI depends on LUI's result, so they
+    must land in different bundles; 1 apart is within MEM_FWD range)."""
+    lui_w, addi_w = li(rd, imm32)
+    return [bundle(lui_w), bundle(addi_w)]
+
+
 # ---------------------------------------------------------------- J-type ----
 def jal(rd, imm):
     assert imm % 2 == 0
