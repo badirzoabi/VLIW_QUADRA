@@ -181,3 +181,12 @@ both gets a short entry here plus the full writeup there.
   construction; two minor test-construction bugs; a missing `LUI` case in
   its reference model) — all internal to its own self-check tooling, not
   `SPEC.md` content.
+- **[CHANGE]** Reviewed and committed the Verification agent's finalized
+  `verif/cocotb`/`verif/stub`/`verif/requirements.txt` updates (the fixes
+  above) after confirming the diff matched its own self-reported changes,
+  no secrets, nothing unexpected.
+- **[CHANGE]** Generated `reports/dv_test_report.html`, documenting the
+  cocotb suite run both against the self-check stub and against the real
+  RTL via `quadra_top_adapter` — 31/31 passing in both configurations, with
+  the three flagged `SPEC.md` assumptions and the `quadra_mem.sv` coverage
+  gap called out explicitly.

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QUADRA DV — cocotb Test Report</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #5b6472; --border: #e2e5ea;
+    --pass-bg: #e9f7ef; --pass-fg: #1e7e42; --card-bg: #f7f8fa; --accent: #2458d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --fg:#e8eaed; --muted:#9aa3af; --border:#2a2e35; --pass-bg:#10291c; --pass-fg:#3fcf7a; --card-bg:#1b1e24; --accent:#6ea0ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; line-height:1.5; }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.5rem; margin-bottom: 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 28px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 12px; margin-bottom: 28px; }
+  .meta-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .meta-card .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+  .meta-card .value { font-size: 0.92rem; word-break: break-word; }
+  .meta-card code { font-size: 0.82rem; }
+  .summary-banner { display:flex; align-items:center; gap:14px; background: var(--pass-bg); color: var(--pass-fg); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; font-weight: 600; font-size: 1.05rem; }
+  .summary-banner .count { font-size: 1.6rem; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 0.86rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  td.status { color: var(--pass-fg); font-weight: 600; white-space: nowrap; text-align: center; }
+  .cat { color: var(--muted); font-size: 0.82rem; }
+  .note { background: var(--card-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; color: var(--fg); margin-bottom: 16px; }
+  .note strong { color: var(--accent); }
+  .note ul { margin: 6px 0 0 18px; padding: 0; }
+  .note li { margin-bottom: 4px; }
+  footer { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 24px; }
+  a { color: var(--accent); }
+  code.inline { background: var(--card-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 0.85em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>QUADRA DV — cocotb Test Report</h1>
+  <div class="subtitle">Phase 2 Verification deliverable, run both against its own self-check stub and against the real Chip Designer RTL</div>
+
+  <div class="meta-grid">
+    <div class="meta-card"><div class="label">Suite</div><div class="value"><code>verif/cocotb/</code> — written from <code>SPEC.md</code> alone, never looking at <code>rtl/</code></div></div>
+    <div class="meta-card"><div class="label">Framework</div><div class="value">cocotb 1.9.2 + Verilator 5.020</div></div>
+    <div class="meta-card"><div class="label">Config A — DUT</div><div class="value"><code>verif/stub/quadra_stub.sv</code> (throwaway self-check reference, not deliverable RTL)</div></div>
+    <div class="meta-card"><div class="label">Config B — DUT</div><div class="value">Real RTL via <code>verif/adapter/quadra_top_adapter.sv</code> (<code>rtl/quadra_if/id/regfile/ex/wb</code>, unmodified)</div></div>
+    <div class="meta-card"><div class="label">Also included</div><div class="value"><code>sva/quadra_sva.sv</code> protocol assertions (bound in both configs)</div></div>
+  </div>
+
+  <div class="summary-banner">
+    <span class="count">31 / 31</span>
+    <span>PASS vs. the self-check stub (Config A)</span>
+  </div>
+  <div class="summary-banner">
+    <span class="count">31 / 31</span>
+    <span>PASS vs. the real Chip Designer RTL (Config B) — the integration result</span>
+  </div>
+
+  <div class="note">
+    <strong>Why two configurations:</strong> the suite was written and self-checked against a throwaway behavioral stub before any RTL existed, by design (Verification never looked at <code>rtl/</code> while writing it, so the tests aren't shaped by the implementation's own assumptions). Config B is what actually matters: the same, unmodified tests run against the real Chip Designer RTL, via a thin adapter that exposes the real per-stage modules through the stub's exact port list (see <code>verif/adapter/quadra_top_adapter.sv</code> and <code>LOG.md</code>). Identical pass/fail result in both configurations is the first concrete evidence the SW/RTL/verification three-way split in <code>work PLAN.txt</code> actually converged on the same understanding of <code>SPEC.md</code>.
+  </div>
+
+  <div class="note">
+    <strong>Known gap in Config B:</strong> <code>rtl/quadra_mem.sv</code> itself is not exercised by this path — it owns a self-contained memory array with no port-level interface to redirect, so the adapter reimplements its documented load/sign-extension semantics against the harness's external memory model instead of instantiating that file. Flagged for Phase 3 triage. Every other RTL file (<code>quadra_if</code>, <code>quadra_id</code>, <code>quadra_regfile</code>, <code>quadra_ex</code>, <code>quadra_wb</code>) runs completely unmodified in Config B.
+  </div>
+
+  <div class="note">
+    <strong>Flagged <code>SPEC.md</code> assumptions</strong> (Verification had to pick an answer; none is stated explicitly):
+    <ul>
+      <li>Reset polarity/synchronicity — <code>SPEC.md</code> never specifies a reset signal at all; assumed synchronous active-low (<code>rst_n</code>).</li>
+      <li>Data-memory read timing — assumed combinational (same-cycle), by analogy with IF's explicitly-combinational read; §5 doesn't commit to this explicitly. A registered-read memory would shift every load's effective latency by one cycle.</li>
+      <li>Whether a store's data operand shares the same <code>MEM→EX</code>/<code>WB→EX</code> forwarding network as any other operand — assumed yes; inference, not a stated rule.</li>
+    </ul>
+  </div>
+
+  <h2>test_if.py — 2 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_sequential_fetch_increments_by_16</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_if_addr_always_16byte_aligned</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_id.py — 3 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_rf_read_port_binding_per_slot</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_wb_to_d_bypass_3_bundles_behind</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_wb_to_d_bypass_two_ports_same_register</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_ex.py — 5 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_mem_fwd_one_bundle_behind</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_wb_fwd_two_bundles_behind</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_mem_fwd_priority_over_wb_fwd</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_jal_return_address_and_target</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_jalr_computed_target_and_return_address</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_mem.py — 5 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_all_load_bundle</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_all_store_bundle</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_store_pairs_bundle</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_load_pairs_bundle</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_latency_wb_fwd_two_bundles_behind</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_wb.py — 3 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_x0_write_suppressed</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_wb_commits_every_cycle_no_stalls</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_cross_bundle_waw_program_order</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_branch_flush.py — 6 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_backward_branch_predicted_common_case_1_bundle_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_backward_branch_mispredict_loop_exit_2_bundle_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_forward_branch_taken_2_bundle_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_forward_branch_not_taken_0_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_jal_always_2_bundle_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_jalr_always_2_bundle_squash</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_random.py — 2 tests (reference-model-checked)</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_random_alu_program_matches_reference_model</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_random_load_store_program_matches_reference_model</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <h2>test_edge_cases.py — 5 tests</h2>
+  <table>
+    <thead><tr><th>Test</th><th>Stub</th><th>Real RTL</th></tr></thead>
+    <tbody>
+      <tr><td>test_same_cycle_wb_to_d_stress_4_consumers</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_mem_fwd_vs_wb_fwd_simultaneous_commit</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_all_4_mem_combos_randomized</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_backward_vs_forward_prediction_side_by_side</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+      <tr><td>test_jalr_runtime_computed_target</td><td class="status">PASS</td><td class="status">PASS</td></tr>
+    </tbody>
+  </table>
+
+  <footer>
+    Build/run command: <code>make all</code> in <code>verif/cocotb/</code>, Config A with its default <code>VERILOG_SOURCES</code>/<code>TOPLEVEL</code>, Config B with <code>TOPLEVEL=quadra_top_adapter</code> and <code>VERILOG_SOURCES</code> pointed at <code>rtl/quadra_pkg.sv quadra_if.sv quadra_id.sv quadra_regfile.sv quadra_ex.sv quadra_wb.sv</code> plus <code>verif/adapter/quadra_top_adapter.sv</code> (see the Makefile's own header for the exact invocation). Both runs executed under WSL (Ubuntu 24.04), from a space-free copy of <code>rtl/</code> and <code>verif/</code> — this repo's own path contains a literal <code>" - "</code> which breaks GNU Make's generated Verilator command line; see <code>LOG.md</code>.
+  </footer>
+</main>
+</body>
+</html>
