@@ -294,3 +294,146 @@ both gets a short entry here plus the full writeup there.
   all, not merely squashed after fetch) plus the `PC+16` fix above.
   32/32 passing against both the stub and the real RTL via
   `quadra_top_adapter`.
+- **[CHANGE]** Phase 3 performance-comparison benchmark report
+  (`reports/benchmark_report.html`): 4 kernels (`vector_add`,
+  `dot_product`, `fir4`, `matmul2x2`), each written exactly once as RV32I
+  asm text (`verif/bench/kernels.py`) and fed to both cores from the same
+  `Instruction` IR/encoder (`packer/packer/isa.py`) — `packer.packer.assemble()`
+  bundles it for QUADRA, the new `verif/bench/flat_asm.py` lays it out
+  flat (one instruction per 4 bytes, no bundling) for the scalar
+  baseline. Both sides use absolute data addresses at `0x8000_0000 +
+  small offset`: the baseline's real data region, and — because
+  `rtl/quadra_mem.sv` indexes its internal array with `addr[AW-1:0]` and
+  `0x8000_0000`'s low 16 bits are all zero — the exact same addresses on
+  QUADRA too, with no per-core translation needed.
+  Cycle count = clock edges from reset until each kernel's own DONE-flag
+  store is first observed, measured identically on both sides: on QUADRA
+  via the harness's existing dmem write-capture
+  (`verif/cocotb/test_quadra_benchmarks.py`), on the baseline by snooping
+  the externally-exposed memory bus (`bus_write_enable`/`bus_address`/
+  `bus_write_data`) from a new minimal Verilator C++ testbench
+  (`baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp`) — the
+  project's own `main.cpp` only implements the official riscv-tests
+  pass/fail signature convention and reports no cycle count, and the
+  baseline core's data memory has no port-level interface for a backdoor
+  read, same gap already documented for `quadra_mem.sv` in
+  `reports/dv_test_report.html`.
+  Results (QUADRA cycles / baseline cycles / speedup): `vector_add` 21 /
+  72 / 3.43×, `dot_product` 16 / 48 / 3.00×, `fir4` 22 / 81 / 3.68×,
+  `matmul2x2` 20 / 75 / 3.75× — all 4 independently checked against each
+  kernel's own hand-computed expected values on both cores before any
+  cycle count was recorded. QUADRA's cycles−bundles is a constant +2
+  across every kernel (drain + the DONE/halt sequence); the baseline's
+  cycles−instructions scales with `MUL` count (~3 extra stall cycles per
+  multiply, since QUADRA's 4 ALUs all support `MUL` directly per
+  `SPEC.md` §4 but the baseline's scalar pipeline doesn't) — the real
+  driver of why `fir4`/`matmul2x2` (the most `MUL`-dense kernels) show
+  the highest speedups despite not having the best instruction-to-bundle
+  packing ratio.
+- **[ISSUE] (resolved)** `dot_product`'s tree-reduction register
+  allocator (n=8) ran past x29 into x30/x31 — the kernel infrastructure's
+  own reserved `DONE_REG`/`BASE_REG` — silently corrupting the base
+  address used for the DONE-flag write and causing a 2000-cycle timeout
+  on QUADRA (caught immediately by the harness's own cycle cap, not a
+  silent wrong answer). Fixed by reducing `dot_product`'s default `n` to
+  4 (register budget `4n-1` comfortably clear of x30/x31) and adding a
+  generic guard in `kernels.py`'s `_finalize()` that rejects any kernel
+  body writing to either reserved register.
+- **[ISSUE] (resolved)** `baseline/riscv-simple-sv/testbench/config.sv`
+  (not `synth/config.sv`, which was read first and is a different,
+  unused-by-this-testbench copy) loads its program via runtime
+  `+text_file=`/`+data_file=` plusargs, not a compile-time filename macro
+  — `bench_main.cpp`'s first version mismatched Verilator's
+  `commandArgsPlusMatch()` calling convention (passed a leading `+` and
+  omitted the trailing `=`), so every plusarg silently failed to match.
+  Fixed to match `main.cpp`'s own convention (`commandArgsPlusMatch("verbose")`
+  takes the bare name); confirmed by all 4 kernels resolving correctly.
+- **[CHANGE]** Extended `reports/benchmark_report.html` from 4 to 7 kernels,
+  specifically to hunt for the best- and worst-case speedup rather than just
+  report an average. Added `memcpy` (N=16, 91.7% `LW`/`SW` — `src[]` is now
+  pre-seeded directly into data memory by the test harness via a new `seed`
+  field on each kernel's return tuple, rather than built in-kernel with
+  `ADDI`+`SW`, so the measured stream is genuinely dominated by memory ops,
+  not setup) and `sequential_sum` (N=8, a strictly serial accumulation chain
+  with no independent work at any step, unlike `dot_product`'s tree
+  reduction) as adversarial "should be worst-case" candidates, plus
+  `independent_alu` (N=16, zero loads, zero inter-result dependencies) as a
+  "should be best-case" candidate. **All three hypotheses were wrong** — none
+  of them beat the original 4 kernels' extremes (`matmul2x2` 3.75× best,
+  `dot_product` 3.00× worst still hold across all 7); the actual driver is
+  `MUL` density on the baseline's scalar pipeline (~3 extra stall cycles per
+  multiply, since QUADRA's 4 ALUs all do `MUL` directly per `SPEC.md` §4),
+  not memory fraction or dependency-chain depth. QUADRA's own cycles−bundles
+  stayed a constant +2 across every one of the 7 kernels, confirming the
+  packer's bundle count already absorbs all scheduling overhead regardless
+  of kernel shape. Added `kernels.instr_mix()` to compute/report each
+  kernel's LW/SW instruction-mix percentage directly rather than estimating
+  it, and documented the exact build/run commands for both sides in the
+  report itself (`reports/benchmark_report.html`'s "Exact commands used").
+- **[CHANGE]** Added an 8th kernel, `median`, compiled from REAL C
+  (`riscv-tests`' `benchmarks/median/median.c`, BSD-3-Clause) rather than
+  hand-written — to test whether the hand-unrolled, branch-free kernel
+  design (deliberate, to isolate ILP from branch handling — see the report's
+  "Why ILP, not branch handling" note) was itself overstating QUADRA's
+  advantage. Built a small, deliberately narrow toolchain rather than a full
+  RV32 disassembler: `median()` is a self-contained leaf function (no stack
+  frame, no globals, no calls), so `riscv64-unknown-elf-gcc -S -O1
+  -march=rv32im -mabi=ilp32` output needs no symbol-address relocation
+  (`la`/`call`/`tail`) — just a pseudo-op expander
+  (`verif/bench/gcc_asm_import.py`: `li`/`mv`/`j`/`ret`/`ble`/`bgt`/`beqz`/
+  `bnez`/`neg`/`not`/`seqz`/`snez` → real RV32I) feeding straight into
+  `packer.instruction.parse_asm`. GCC's output is pinned verbatim in
+  `verif/bench/c_kernels.py` (reproduced by `verif/bench/build_c_kernel.sh`)
+  rather than recompiled at test time, so CI doesn't need the RISC-V
+  toolchain installed. Wired into both existing runners via
+  `c_kernels.C_KERNELS`, no changes needed to either. **Result: this is the
+  real worst case, by a wide margin — 1.94× (QUADRA 120 cycles / baseline
+  233), well below every hand-written kernel's worst (`dot_product`,
+  3.00×).** `median` is also the first kernel with real conditional *and*
+  backward branches in the measured code (its loop back-edge) rather than
+  fully-unrolled straight-line code; QUADRA's cycles−bundles jumps to +70
+  (vs. a constant +2 across all 7 hand-written kernels) from real
+  mispredict/squash overhead that the branch-free kernels never pay, and
+  losing one mispredicted 4-wide bundle costs proportionally more than
+  losing one scalar instruction on the baseline. Updated
+  `reports/benchmark_report.html` and `measure_flow.md` to match (best/worst
+  banner, chart, results table, new "Why QUADRA isn't a flat 4×" addendum,
+  new §5 in `measure_flow.md` documenting the compile pipeline).
+- **[CHANGE]** Searched GitHub for a hand-written (non-compiled) RV32I
+  assembly benchmark suite to use as a second/parallel source alongside the
+  compiled-C path. Found none worth adopting: `riscv-tests`' own
+  `rv32ui`/`rv32mi` directories are per-instruction conformance tests, not
+  benchmarks; `cgshep/riscv-test-programs` is itself compiler-generated, not
+  hand-written; the one genuinely hand-written candidate found
+  (`Sourabh362/Sorting-algorithms-in-risc-v`) has 0 stars, no license, and
+  no indication it was ever tested against real hardware/RTL. Decided the
+  compiled-C path (`median`, above) is the more credible way to get
+  realistic non-hand-tuned code into the suite, and did not adopt any
+  external hand-written asm suite.
+- **[CHANGE]** Added a direct cross-core register-file/memory diff
+  (`verif/bench/compare_states.py`), since every check up to this point
+  only verified each core's own output against a hand-computed `expected`
+  value -- never directly confirmed QUADRA and the baseline end up in the
+  SAME state as each other. Every kernel's postamble now dumps all 32
+  architectural registers to a fixed memory region (`kernels.
+  REG_DUMP_OFFSET`) right after its existing `DONE_OFFSET` store, so the
+  dump never inflates the measured cycle counts in the report (verified:
+  all 8 kernels' cycle counts are unchanged from before this addition). A
+  second flag (`DUMP_DONE_OFFSET`) tells both harnesses when the dump
+  itself has landed; `baseline/riscv-simple-sv/testbench/pipeline/
+  bench_main.cpp` gained an optional `+dump_done_addr=`/`+dump_done_val=`
+  pair for this (defaults to `done_addr`/`done_val`, no behavior change if
+  omitted). Also fixed a bug caught while building this: the first version
+  of `instr_mix()`'s dump-exclusion logic sliced off "the last 33
+  instructions," which silently broke on kernels where the dump sits
+  BEFORE the final halt branch (i.e. all of them) -- it was off by one
+  instruction and inflated every kernel's reported LW/SW% (e.g. vector_add
+  60.3% -> 61.8%). Fixed to filter by target address instead of list
+  position. **Result: 8/8 kernels, all 32 registers + every result
+  address byte-for-byte identical on both cores**, with exactly one
+  expected (non-bug) exception -- `median`'s `ra` differs because it's a
+  return address and the two cores lay out code at different
+  granularities (confirmed arithmetically: QUADRA's bundle 17 vs. the
+  baseline's instruction 21 are both the architecturally correct return
+  point on their own side). `median` is the only kernel that calls into
+  anything, so the only one where this could arise.

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QUADRA vs. Baseline — Benchmark Report</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #5b6472; --border: #e2e5ea;
+    --pass-bg: #e9f7ef; --pass-fg: #1e7e42; --card-bg: #f7f8fa; --accent: #2458d6;
+    --bar-quadra: #2458d6; --bar-base: #9aa3af;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --fg:#e8eaed; --muted:#9aa3af; --border:#2a2e35; --pass-bg:#10291c; --pass-fg:#3fcf7a; --card-bg:#1b1e24; --accent:#6ea0ff; --bar-quadra:#6ea0ff; --bar-base:#5b6472; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; line-height:1.5; }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.5rem; margin-bottom: 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 28px; }
+  .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 12px; margin-bottom: 28px; }
+  .meta-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .meta-card .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 4px; }
+  .meta-card .value { font-size: 0.92rem; word-break: break-word; }
+  .meta-card code { font-size: 0.82rem; }
+  .summary-banner { display:flex; align-items:center; gap:14px; background: var(--pass-bg); color: var(--pass-fg); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; font-weight: 600; font-size: 1.05rem; }
+  .summary-banner .count { font-size: 1.6rem; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 0.86rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  td.status { color: var(--pass-fg); font-weight: 600; white-space: nowrap; text-align: center; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .cat { color: var(--muted); font-size: 0.82rem; }
+  .note { background: var(--card-bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 14px; font-size: 0.88rem; color: var(--fg); margin-bottom: 16px; }
+  .note strong { color: var(--accent); }
+  .note ul { margin: 6px 0 0 18px; padding: 0; }
+  .note li { margin-bottom: 4px; }
+  footer { color: var(--muted); font-size: 0.8rem; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 24px; }
+  a { color: var(--accent); }
+  code.inline { background: var(--card-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 0.85em; }
+
+  .chart { display: flex; flex-direction: column; gap: 18px; margin-bottom: 20px; }
+  .chart-row { display: grid; grid-template-columns: 110px 1fr 70px; align-items: center; gap: 10px; }
+  .chart-row .kname { font-size: 0.88rem; font-weight: 600; }
+  .bar-group { display: flex; flex-direction: column; gap: 4px; }
+  .bar-track { background: var(--card-bg); border-radius: 5px; height: 18px; position: relative; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 5px; display: flex; align-items: center; padding-left: 8px; font-size: 0.74rem; color: #fff; white-space: nowrap; }
+  .bar-fill.quadra { background: var(--bar-quadra); }
+  .bar-fill.base { background: var(--bar-base); }
+  .chart-row .speedup { text-align: right; font-weight: 700; color: var(--pass-fg); font-size: 0.95rem; }
+  .legend { display: flex; gap: 18px; font-size: 0.82rem; color: var(--muted); margin-bottom: 18px; }
+  .legend .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>QUADRA vs. Baseline — Benchmark Report</h1>
+  <div class="subtitle">Phase 3 performance comparison (work PLAN.txt): 8 benchmark kernels, run for real on both the QUADRA RTL and a standard 5-stage scalar pipelined RISC-V core — including a deliberate hunt for the best- and worst-case speedup, and one kernel compiled from real C rather than hand-written.</div>
+
+  <div class="meta-grid">
+    <div class="meta-card"><div class="label">QUADRA DUT</div><div class="value">Real RTL via <code>verif/adapter/quadra_top_adapter.sv</code> (<code>quadra_if/id/regfile/ex/wb</code>, unmodified), driven by cocotb — <code>verif/cocotb/test_quadra_benchmarks.py</code></div></div>
+    <div class="meta-card"><div class="label">Baseline DUT</div><div class="value"><code>baseline/riscv-simple-sv</code>'s pipelined core (<code>core/pipeline/toplevel.sv</code>), standard 5-stage scalar in-order, M-extension enabled</div></div>
+    <div class="meta-card"><div class="label">Baseline harness</div><div class="value">New minimal Verilator C++ testbench (<code>testbench/pipeline/bench_main.cpp</code>) — the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count</div></div>
+    <div class="meta-card"><div class="label">Kernel source</div><div class="value"><code>verif/bench/kernels.py</code> — each kernel written <em>once</em> as RV32I asm text and fed to both cores: <code>packer.packer.assemble()</code> bundles it for QUADRA, <code>verif/bench/flat_asm.py</code> lays it out flat for the scalar baseline. Same IR, same encoder, both sides.</div></div>
+  </div>
+
+  <div class="summary-banner">
+    <span class="count">8 / 8</span>
+    <span>kernels: correct results on both cores, real measured cycle counts</span>
+  </div>
+  <div class="summary-banner" style="background:var(--card-bg); color:var(--fg); border:1px solid var(--border);">
+    <span>Best speedup: <strong>matmul2x2, 3.75×</strong></span>
+    <span style="color:var(--muted);">·</span>
+    <span>Worst speedup: <strong>median (real compiled C), 1.94×</strong></span>
+  </div>
+
+  <div class="note">
+    <strong>Completion/cycle-count convention:</strong> every kernel ends by storing a DONE flag to a fixed address, then spins on an unconditional self-branch. Cycle count = clock edges from reset until that store is first observed — on QUADRA via the harness's dmem write-capture, on the baseline by snooping the same externally-exposed memory bus (<code>bus_write_enable</code>/<code>bus_address</code>/<code>bus_write_data</code> — the baseline core's data memory is otherwise fully internal, with no port-level interface, so this is the only externally observable state either side needed). Identical convention on both sides makes "cycles to finish the same kernel" directly comparable.
+  </div>
+
+  <div class="note">
+    <strong>Why ILP, not branch handling:</strong> all 7 kernels are fully unrolled (no loops in the benchmarked code itself) at a small problem size (N=4-16) to keep simulation fast and to put the comparison's weight on instruction-level parallelism — QUADRA's packer-exploited 4-wide bundling vs. the baseline's scalar one-instruction-at-a-time issue — rather than on branch prediction/squash overhead, which is already covered end-to-end elsewhere (<code>reports/dv_test_report.html</code>'s <code>test_branch_flush.py</code>).
+  </div>
+
+  <div class="note">
+    <strong>Hunting for the extremes — two deliberately adversarial kernels:</strong>
+    <ul>
+      <li><code>memcpy</code> (N=16): <strong>91.7% of its instructions are <code>LW</code>/<code>SW</code></strong> — <code>src[]</code> is pre-seeded directly into data memory by the test harness (not built in-kernel), so the measured stream really is just 16 load/store pairs plus the fixed 4-instruction overhead. Hypothesis: memory-bound, so QUADRA's extra ALU width can't help — should be the <em>worst</em> speedup.</li>
+      <li><code>sequential_sum</code> (N=8): a strictly serial accumulation chain (<code>acc</code> depends on the previous <code>acc</code>, every step) — no independent work exists at any point, unlike <code>dot_product</code>'s tree reduction. Hypothesis: ILP-starved, so QUADRA's 4-wide packer can't bundle more than ~1 useful add/cycle — should also be a <em>worst</em>-case candidate.</li>
+      <li><code>independent_alu</code> (N=16): the opposite bet — totally independent <code>ADDI</code>s with zero loads and zero inter-result dependencies, the easiest possible scheduling problem. Hypothesis: should be the <em>best</em> speedup.</li>
+    </ul>
+    <strong>None of the three hypotheses held.</strong> All three land in the middle of the range (3.08×-3.42×) — see the full table below. Memory fraction and dependency-chain depth turned out not to be the real driver — <code>MUL</code> density on the baseline's scalar pipeline was (see "Why QUADRA isn't a flat 4×" below).
+  </div>
+
+  <div class="note">
+    <strong>A fourth, more honest adversary: real compiled C.</strong> All 7 kernels above are hand-written and (except the branch-free ones) carefully unrolled — not at all how a compiler shapes code. <code>median</code> is <code>riscv-tests</code>' real median-filter kernel (BSD-3-Clause), compiled standalone with <code>riscv64-unknown-elf-gcc -O1 -march=rv32im -mabi=ilp32</code> and translated from GCC's pseudo-op dialect straight into the packer's input IR (<code>verif/bench/gcc_asm_import.py</code>) — genuine compiler register allocation, genuine nested data-dependent branches, and genuine backward branches forming its loop back-edge (the first kernel in this suite to exercise QUADRA's backward-branch predictor, <code>SPEC.md</code> §8, with real compiler output rather than a hand-placed directed test). <strong>This is the actual worst case, by a wide margin: 1.94×</strong> — QUADRA cycles=120 for just 50 bundles (57 instructions packed only 1.14-wide on average, far below any hand-written kernel), baseline cycles=233 (a +176 overhead over its own instruction count, dwarfing every other kernel's overhead). Branch-heavy, data-dependent, compiler-shaped code is where QUADRA's advantage shrinks the most — neither memory-boundedness nor pure dependency-chain depth came close to showing this on their own.
+  </div>
+
+  <h2>Cycle count — lower is faster</h2>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--bar-quadra)"></span>QUADRA (4-wide VLIW)</span>
+    <span><span class="swatch" style="background:var(--bar-base)"></span>Baseline (scalar 5-stage)</span>
+  </div>
+  <div class="chart">
+    <div class="chart-row">
+      <div class="kname">vector_add</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:9.0%">21</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:30.9%">72</div></div>
+      </div>
+      <div class="speedup">3.43×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">dot_product</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:6.9%">16</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:20.6%">48</div></div>
+      </div>
+      <div class="speedup">3.00×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">fir4</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:9.4%">22</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:34.8%">81</div></div>
+      </div>
+      <div class="speedup">3.68×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">matmul2x2</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:8.6%">20</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:32.2%">75</div></div>
+      </div>
+      <div class="speedup">3.75×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">memcpy</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:6.0%">14</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:18.9%">44</div></div>
+      </div>
+      <div class="speedup">3.14×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">independent_alu</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:5.6%">13</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:17.2%">40</div></div>
+      </div>
+      <div class="speedup">3.08×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">sequential_sum</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:8.2%">19</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:27.9%">65</div></div>
+      </div>
+      <div class="speedup">3.42×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">median (C)</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:51.5%">120</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:100%">233</div></div>
+      </div>
+      <div class="speedup">1.94×</div>
+    </div>
+  </div>
+
+  <h2>Full results</h2>
+  <table>
+    <thead><tr>
+      <th>Kernel</th><th>LW/SW %</th><th>Instructions</th><th>QUADRA bundles</th>
+      <th>QUADRA cycles</th><th>Baseline cycles</th><th>Speedup</th><th>Result</th>
+    </tr></thead>
+    <tbody>
+      <tr><td>vector_add <span class="cat">(N=8)</span></td><td class="num">60.3%</td><td class="num">68</td><td class="num">19</td><td class="num">21</td><td class="num">72</td><td class="num">3.43×</td><td class="status">MATCH</td></tr>
+      <tr><td>dot_product <span class="cat">(N=4, tree reduction)</span></td><td class="num">50.0%</td><td class="num">36</td><td class="num">14</td><td class="num">16</td><td class="num">48</td><td class="num">3.00×</td><td class="status">MATCH</td></tr>
+      <tr><td>fir4 <span class="cat">(4 taps, 4 outputs)</span></td><td class="num">43.8%</td><td class="num">48</td><td class="num">20</td><td class="num">22</td><td class="num">81</td><td class="num">3.68×</td><td class="status">MATCH</td></tr>
+      <tr style="background:color-mix(in srgb, var(--pass-bg) 55%, transparent);"><td>matmul2x2 <span class="cat">(2×2 × 2×2)</span></td><td class="num">47.7%</td><td class="num">44</td><td class="num">18</td><td class="num">20</td><td class="num">75</td><td class="num"><strong>3.75× (best)</strong></td><td class="status">MATCH</td></tr>
+      <tr><td>memcpy <span class="cat">(N=16, pre-seeded src[])</span></td><td class="num"><strong>91.7%</strong></td><td class="num">36</td><td class="num">12</td><td class="num">14</td><td class="num">44</td><td class="num">3.14×</td><td class="status">MATCH</td></tr>
+      <tr><td>independent_alu <span class="cat">(N=16, no loads)</span></td><td class="num">47.2%</td><td class="num">36</td><td class="num">11</td><td class="num">13</td><td class="num">40</td><td class="num">3.08×</td><td class="status">MATCH</td></tr>
+      <tr><td>sequential_sum <span class="cat">(N=8, serial chain)</span></td><td class="num">48.6%</td><td class="num">37</td><td class="num">17</td><td class="num">19</td><td class="num">65</td><td class="num">3.42×</td><td class="status">MATCH</td></tr>
+      <tr style="background:color-mix(in srgb, var(--pass-bg) 55%, transparent);"><td>median <span class="cat">(N=8, real compiled C, riscv-tests)</span></td><td class="num">35.1%</td><td class="num">57</td><td class="num">50</td><td class="num">120</td><td class="num">233</td><td class="num"><strong>1.94× (worst)</strong></td><td class="status">MATCH</td></tr>
+    </tbody>
+  </table>
+  <div class="note">
+    <strong>"Result: MATCH"</strong> means every kernel's output was independently checked against its own hand-computed expected value (not DUT-vs-DUT) on <em>both</em> cores before any cycle count was recorded — see each kernel's <code>expected</code> dict in <code>verif/bench/kernels.py</code> (<code>verif/bench/c_kernels.py</code> for <code>median</code>).
+  </div>
+
+  <div class="note">
+    <strong>Beyond "the output matches": a direct register-file and memory diff, DUT vs. DUT.</strong> Every kernel's postamble now also dumps all 32 architectural registers to a fixed memory region (<code>kernels.REG_DUMP_OFFSET</code>) after its timed completion (so this never inflates the cycle counts above), and <code>verif/bench/compare_states.py</code> reads that dump back from <em>both</em> cores and diffs it value-for-value against each other — not against a hand-computed reference. Result: <strong>all 32 registers + every result address are byte-for-byte identical on both cores, for all 8 kernels</strong>, with exactly one expected exception: <code>median</code>'s <code>ra</code> (x1) differs (QUADRA <code>0x110</code> vs. baseline <code>0x00400054</code>) because it's a return address, and the two cores lay out code at different granularities (QUADRA: 16 bytes/bundle; baseline: 4 bytes/instruction) — verified arithmetically to be exactly bundle 17 vs. instruction 21, i.e. the architecturally correct return point on each side, not a bug. <code>median</code> is the only kernel that calls into anything (<code>JAL ra, median</code>), so it's the only one where this divergence could even arise.
+  </div>
+
+  <h2>Why QUADRA isn't a flat 4×, and why MUL-heavy kernels win more</h2>
+  <div class="note">
+    QUADRA's own cycles − bundles is a constant <strong>+2</strong> across <em>all seven</em> kernels (drain + the DONE-flag store/self-branch sequence every kernel ends with) — the packer itself is doing the rest: bundle count already absorbs every RAW-forced split and load-use stall, so QUADRA's cycle count is essentially "bundles, plus a fixed tail," regardless of what kind of code it is.
+    <br><br>
+    The baseline's cycles − instructions is where the real variation lives, and it tracks <code>MUL</code> count, not memory fraction or dependency depth: <strong>+4</strong> for <code>vector_add</code>/<code>independent_alu</code> (0 multiplies, just pipeline fill) vs. <strong>+12/+31/+33</strong> for <code>dot_product</code>/<code>matmul2x2</code>/<code>fir4</code> (4, 8, 10 <code>MUL</code>s) — roughly 3 extra stall cycles per multiply on the baseline's scalar pipeline. QUADRA's 4 ALUs each support <code>MUL</code> directly (<code>SPEC.md</code> §4), so it pays no such penalty. <code>memcpy</code> (0 muls, all load/store) lands at <strong>+8</strong>, not +4 — its 16 back-to-back load-then-store-same-register pairs do cost a little extra on the baseline, but far less than a multiply does. <code>sequential_sum</code>'s serial dependency chain costs both cores roughly proportionally (it shows up in QUADRA's own bundle count too — 17 bundles for 37 instructions, a much worse packing ratio than any other kernel — not just in the baseline's cycle count), so the chain's ILP-starvation doesn't translate into an outlier speedup either way.
+    <br><br>
+    Net effect: the two most <code>MUL</code>-dense kernels, <code>fir4</code> and <code>matmul2x2</code>, post the highest speedups (3.68×, 3.75×); <code>dot_product</code>, despite having the fewest instructions overall, still carries a real (if smaller) multiply tax on the baseline and lands at the lowest of the seven hand-written kernels (3.00×). Memory fraction and dependency-chain depth, the two things this benchmark set was deliberately built to stress, turned out not to move the needle nearly as much.
+    <br><br>
+    <code>median</code> breaks the "+2 constant tail" pattern entirely, and that's the point of it: QUADRA's cycles − bundles jumps to <strong>+70</strong> (120 cycles for 50 bundles), not +2, because this is the first kernel with real conditional/backward branches in the measured code — some of the packer's own bundles get squashed and refetched on mispredict, a cost none of the seven straight-line/unrolled kernels above ever pay. The baseline absorbs a similarly outsized hit (+176 over its 57 instructions, vs. at most +33 on any hand-written kernel) for the same reason. Both costs are real; QUADRA's is proportionally larger because losing one mispredicted 4-wide bundle is a bigger relative loss than losing one scalar instruction — which is exactly why hand-unrolled, branch-free microkernels overstate QUADRA's advantage relative to how a compiler actually shapes code.
+  </div>
+
+  <h2>Exact commands used</h2>
+  <div class="note">
+    Everything below ran under WSL (Ubuntu 24.04), from a space-free copy of <code>rtl/</code>, <code>verif/</code>, <code>packer/</code> and <code>baseline/riscv-simple-sv/</code> at <code>~/qproj_build/</code> — this repo's own path contains a literal <code>" - "</code> (<code>OneDrive - Technion</code>) which breaks GNU Make's generated Verilator command line (<code>LOG.md</code>). Mirror sync before each run:
+    <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cp -r rtl verif packer ~/qproj_build/
+cp -r baseline/riscv-simple-sv ~/qproj_build/baseline/</pre>
+    <strong>1. QUADRA, against the real RTL</strong> (all 8 kernels, one cocotb run — <code>verif/cocotb/test_quadra_benchmarks.py</code>):
+    <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">source ~/cocotb_venv/bin/activate
+cd ~/qproj_build/verif/cocotb
+SRC=~/qproj_build/rtl
+make MODULE=test_quadra_benchmarks TOPLEVEL=quadra_top_adapter \
+     VERILOG_SOURCES="$SRC/quadra_pkg.sv $SRC/quadra_if.sv $SRC/quadra_id.sv \
+                       $SRC/quadra_regfile.sv $SRC/quadra_ex.sv $SRC/quadra_wb.sv \
+                       ~/qproj_build/verif/adapter/quadra_top_adapter.sv" \
+     sim</pre>
+    Cycle counts come straight from each test's own printed line, e.g. <code>BENCH: core=quadra kernel=matmul2x2 cycles=20 instructions=44 bundles=18 lwsw_pct=47.7</code> — no separate measurement step; the cocotb test itself counts clock edges from reset until its kernel's DONE-flag write is observed (see <code>_run_kernel()</code>'s <code>while h.get_dmem_word(done_addr) != done_val: await h.step(1); cycles += 1</code> loop). Packaged as <code>verif/bench/run_quadra_bench.sh</code> for one-line reruns.
+    <br><br>
+    <strong>2. Baseline, against the real RTL</strong> — build once (Verilator, <code>+define+M_MODULE</code> for the multiply/divide extension, against the new <code>bench_main.cpp</code> harness):
+    <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/baseline/riscv-simple-sv/testbench/pipeline
+verilator -Wno-fatal +define+M_MODULE -I.. -I../../core/common -I../../core/pipeline \
+    --cc --exe --build -Mdir bench_build \
+    ../../core/pipeline/toplevel.sv bench_main.cpp \
+    --top-module toplevel -o bench_testbench</pre>
+    then run all 8 kernels (assembles each kernel flat via <code>verif/bench/flat_asm.py</code>, writes the <code>$readmemh</code>-format hex files the core's <code>+text_file=</code>/<code>+data_file=</code> plusargs expect, invokes the built binary, parses its printed <code>BENCH:</code>/<code>MEMWRITE:</code> lines):
+    <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/verif/bench
+python3 run_baseline_kernel.py   # all 8 kernels; or name specific ones, e.g.:
+python3 run_baseline_kernel.py median</pre>
+    The binary itself does the cycle counting (<code>bench_main.cpp</code>): it snoops <code>bus_write_enable</code>/<code>bus_address</code>/<code>bus_write_data</code> every clock edge after reset, incrementing a cycle counter, until the snooped value at <code>+done_addr=</code> equals <code>+done_val=</code> — then prints <code>BENCH: core=baseline kernel=... cycles=N</code> plus one <code>MEMWRITE:</code> line per distinct address ever written, which is what <code>run_baseline_kernel.py</code> checks against each kernel's expected results.
+    <br><br>
+    <strong>3. median specifically — compiled from real C, not hand-written:</strong> <code>verif/bench/build_c_kernel.sh</code> reproduces the exact compile (<code>riscv64-unknown-elf-gcc -S -O1 -march=rv32im -mabi=ilp32</code> on <code>riscv-tests</code>' <code>median.c</code>); its output is pinned verbatim as <code>c_kernels.py</code>'s <code>_MEDIAN_GCC_ASM</code> string so CI doesn't need the RISC-V toolchain installed. <code>verif/bench/gcc_asm_import.py</code> translates GCC's pseudo-ops (<code>li</code>/<code>mv</code>/<code>j</code>/<code>ret</code>/<code>ble</code>/<code>bgt</code>/<code>beqz</code>/…) into the real RV32I instructions <code>parse_asm</code> already understands, so the translated function plugs into the exact same two runners as every hand-written kernel — no separate measurement path.
+    <br><br>
+    <strong>4. Direct register-file/memory diff (both cores against each other):</strong> run the QUADRA suite with its output captured, then diff:
+    <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/verif/cocotb
+make MODULE=test_quadra_benchmarks TOPLEVEL=quadra_top_adapter VERILOG_SOURCES="..." \
+     sim &gt; /tmp/quadra_run.log 2&gt;&amp;1
+cd ~/qproj_build/verif/bench
+python3 compare_states.py /tmp/quadra_run.log</pre>
+    Each kernel's postamble dumps all 32 architectural registers to a fixed memory offset (<code>kernels.REG_DUMP_OFFSET</code>) right after its <code>DONE_OFFSET</code> store (so this never shows up in the measured cycle count — a second, later flag, <code>DUMP_DONE_OFFSET</code>, tells both harnesses the dump itself is complete before they stop). <code>compare_states.py</code> reads that dump back from both cores' <code>MEMWRITE:</code> logs and diffs it value-for-value, directly against each other.
+  </div>
+
+  <footer>
+    Kernel definitions: <code>verif/bench/kernels.py</code> (asm text, expected values, optional pre-seeded data, register-dump postamble). Compiled-C kernel: <code>verif/bench/c_kernels.py</code>, <code>verif/bench/gcc_asm_import.py</code> (GCC pseudo-op translator), <code>verif/bench/build_c_kernel.sh</code> (compile provenance). Cross-core register/memory diff: <code>verif/bench/compare_states.py</code>. Flat (non-bundled) assembler for the baseline: <code>verif/bench/flat_asm.py</code>. QUADRA cocotb test: <code>verif/cocotb/test_quadra_benchmarks.py</code>. Baseline testbench: <code>baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp</code> (new; the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count). Baseline build/run scripts: <code>verif/bench/build_baseline.sh</code>, <code>verif/bench/run_baseline_kernel.py</code>.
+  </footer>
+</main>
+</body>
+</html>
