@@ -23,8 +23,9 @@ from the original OneDrive path.
 
 ## 1. QUADRA — against the real RTL
 
-All 8 kernels (7 hand-written + `median`, compiled from real C — see §5)
-run in one cocotb session
+All 16 kernels (7 hand-written + `median`, compiled from real C — see §6 —
++ 4 more realistic compiled-C loop kernels — see §7 — + 4 whole compiled
+programs from `riscv-tests` — see §8) run in one cocotb session
 (`verif/cocotb/test_quadra_benchmarks.py`), against the real Chip
 Designer RTL via the adapter (`verif/adapter/quadra_top_adapter.sv`),
 same `VERILOG_SOURCES` convention as `reports/dv_test_report.html`'s
@@ -73,12 +74,12 @@ verilator -Wno-fatal +define+M_MODULE -I.. -I../../core/common -I../../core/pipe
     --top-module toplevel -o bench_testbench
 ```
 
-**Run all 8 kernels** (or name specific ones):
+**Run all 16 kernels** (or name specific ones):
 
 ```bash
 cd ~/qproj_build/verif/bench
 python3 run_baseline_kernel.py
-python3 run_baseline_kernel.py median   # or a subset
+python3 run_baseline_kernel.py rv_qsort   # or a subset
 ```
 
 `run_baseline_kernel.py` assembles each kernel flat (one instruction per
@@ -111,6 +112,10 @@ count.
 | Compiled-C kernel (`median`) | `verif/bench/c_kernels.py` |
 | GCC pseudo-op → packer IR translator | `verif/bench/gcc_asm_import.py` |
 | Compile provenance for `median` (re-run manually if `median.c` changes) | `verif/bench/build_c_kernel.sh` |
+| Realistic compiled-C loop kernels (`vvadd_loop`/`dot_loop`/`fir_loop`/`matmul_loop`) | `verif/bench/c_loop_kernels.py` |
+| riscv-tests whole-program kernels (`rv_qsort`/`rv_rsort`/`rv_towers`/`rv_multiply`) | `verif/bench/rvtests_kernels.py` |
+| Mini-linker (data placement, `%hi`/`%lo`/`la`/`call`/`tail` relocations) | `verif/bench/c_import.py` |
+| Pinned per-program compiled asm for the riscv-tests kernels | `verif/bench/c_src/rvtests/` |
 | Flat (non-bundled) assembler, for the baseline | `verif/bench/flat_asm.py` |
 | QUADRA cocotb test (8 kernels) | `verif/cocotb/test_quadra_benchmarks.py` |
 | Baseline testbench (new) | `baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp` |
@@ -120,7 +125,7 @@ count.
 | Cross-core register/memory diff | `verif/bench/compare_states.py` |
 | Full write-up with results, charts, best/worst analysis | `reports/benchmark_report.html` |
 
-## 4. Current results (8 kernels, all MATCH on both cores)
+## 4. Current results (16 kernels, all MATCH on both cores)
 
 | Kernel | LW/SW % | QUADRA cycles | Baseline cycles | Speedup |
 |---|---|---|---|---|
@@ -131,15 +136,34 @@ count.
 | memcpy | 91.7% | 14 | 44 | 3.14× |
 | independent_alu | 47.2% | 13 | 40 | 3.08× |
 | dot_product | 50.0% | 16 | 48 | 3.00× |
+| rsort (radix sort, riscv-tests) | 32.1% | 48,521 | 154,934 | 3.19× |
+| dot_loop (real C loop, N=32) | 15.4% | 210 | 580 | 2.76× |
+| fir_loop (real C loop, 16 out/8 taps) | 11.4% | 900 | 2436 | 2.71× |
+| matmul_loop (real C loop, 6×6) | 11.3% | 1679 | 4377 | 2.61× |
+| multiply (software multiply, riscv-tests) | 29.2% | 19,923 | 56,415 | 2.83× |
+| vvadd_loop (real C loop, N=32) | 16.7% | 241 | 576 | 2.39× |
+| towers (recursive Hanoi, riscv-tests) | 34.8% | 9,957 | 20,499 | 2.06× |
+| qsort (recursive quicksort, riscv-tests) | 30.5% | 40,161 | 80,355 | 2.00× |
 | median (real compiled C) | 35.1% | 120 | 233 | **1.94× (worst)** |
+
+(The table above is sorted by speedup, not by kernel family — the
+per-row category tag says where each one came from.)
 
 See `reports/benchmark_report.html` for the full analysis of why the
 "should be worst/best" hand-written kernels (`memcpy`, `sequential_sum`,
-`independent_alu`) didn't actually land at the extremes — and why
-`median`, the one kernel compiled from real C rather than hand-written,
-beats all of them to the actual worst case by a wide margin (real
-branches, real compiler register allocation, a 1.14-wide average bundle
-packing ratio vs. 2-3× for the hand-unrolled kernels).
+`independent_alu`) didn't actually land at the extremes; why `median`,
+the one kernel compiled from real C rather than hand-written, beats all
+of them to the actual worst case by a wide margin (real branches, real
+compiler register allocation, a 1.14-wide average bundle packing ratio
+vs. 2-3× for the hand-unrolled kernels); why the 4 realistic
+compiled-C loop kernels (§7) land in between (2.39×-2.76×) — one simple
+backward-taken loop branch repeated N times costs real per-iteration
+overhead an unrolled kernel never pays, but far less than `median`'s
+nested data-dependent branches; and why the 4 `riscv-tests` programs
+(§8) split into two bands by recursion, not size — `qsort`/`towers`
+(recursive) land near 2×, `rsort`/`multiply` (iterative) land at
+2.8×-3.2×, since every recursive call is a `JAL`/`JALR` QUADRA must
+dispatch alone plus real register-spill overhead around it.
 
 ## 5. Verifying, not just measuring: a direct register-file/memory diff
 
@@ -178,18 +202,23 @@ run_kernel()` call per kernel, same as §2), and diffs the two sides'
 32-register dump plus every address in the kernel's own `expected`
 dict -- directly against each other.
 
-**Result: 8/8 kernels, all 32 registers + every result address
-byte-for-byte identical on both cores**, with exactly one expected
-exception: `median`'s `ra` (x1) differs (QUADRA `0x110`, baseline
-`0x00400054`) because it's a return address and the two cores lay out
-code at different granularities (QUADRA: 16 bytes/bundle -> bundle 17;
-baseline: 4 bytes/instruction -> instruction 21) -- verified
-arithmetically to be exactly the architecturally correct return point
-on each side, not a bug. `median` is the only kernel that calls into
-anything (`JAL ra, median`), so it's the only one where this could even
-arise; `compare_states.py` recognizes it by checking for a real
-JAL/JALR with a link register and reports it as an expected divergence
-rather than a failure (exit code 0).
+**Result: 16/16 kernels, all 32 registers + every result address
+byte-for-byte identical on both cores**, with exactly 9 expected
+exceptions -- one per kernel that calls into a function (`JAL ra, ...`):
+`median`, the 4 loop kernels, and all 4 `riscv-tests` programs (every
+one calls its own `bench()` entry point; `qsort`/`towers` additionally
+recurse into themselves many times at runtime, which doesn't change
+that exactly one register ends up architecturally different). Each
+diverges in exactly one register, `ra` (x1) -- e.g. `median`: QUADRA
+`0x110`, baseline `0x00400054` -- because it's a return address and the
+two cores lay out code at different granularities (QUADRA: 16
+bytes/bundle; baseline: 4 bytes/instruction). Every one of the 9 was
+verified arithmetically to be exactly the architecturally correct
+return point on each side, not a bug. The 7 hand-written, fully
+straight-line kernels never call anything, so this divergence can't
+arise for them; `compare_states.py` recognizes it generically by
+checking for a real JAL/JALR with a link register and reports it as an
+expected divergence rather than a failure (exit code 0).
 
 ## 6. `median` — how a real compiled C kernel got in here
 
@@ -223,3 +252,88 @@ backward branches in the measured code (median's loop back-edge) —
 everything else is fully unrolled straight-line code specifically to
 keep the comparison about ILP, not branch handling (see
 `reports/benchmark_report.html`'s "Why ILP, not branch handling" note).
+
+## 7. `vvadd_loop`/`dot_loop`/`fir_loop`/`matmul_loop` — more realistic than even `median`
+
+`median` (§6) is real compiled C, but it's still a single self-contained
+leaf function sized by a tiny, fixed N. The sibling QUADRA Ultra
+(out-of-order) project built its own benchmark suite
+(`verif/xbench/c_loop_kernels.py` in that repo) specifically to be more
+realistic than this project's own hand-written/fully-unrolled set: the
+same four computations (vector add, dot product, FIR, matrix multiply),
+written as plain C loops with a real *runtime* trip count, compiled the
+same way as `median` (`riscv64-unknown-elf-gcc 13.2.0 -S -O1
+-march=rv32im -mabi=ilp32`). Since those kernels already target QUADRA's
+own IR (via the same `packer.instruction.parse_asm` +
+`gcc_asm_import.translate_gcc_asm` pipeline `median` uses) and the same
+driver convention, they were ported into this project unmodified as
+`verif/bench/c_loop_kernels.py` and wired into both runners exactly like
+`c_kernels.py`'s `median` — no changes needed to `kernels.py`,
+`run_baseline_kernel.py`'s correctness checking, `test_quadra_
+benchmarks.py`'s harness, or `compare_states.py`'s cross-core diff.
+
+Each kernel's loop body executes N times at runtime instead of being
+unrolled N times at compile time (N=32 for vector add/dot product, 16
+outputs × 8 taps for FIR, 6×6 for matrix multiply) — `matmul_loop` is
+also the first kernel in the suite with a real stack frame (`addi
+sp,sp,-16` / `sw s0,12(sp)` to save a callee-saved register across its
+own inner loop), genuine compiler-generated call overhead on top of the
+loop itself. Results (full state cross-checked identically to every
+other kernel, §5): 2.39×-2.76× speedup, below every hand-written kernel
+but above `median` — see `reports/benchmark_report.html`'s "A fifth
+adversary group" note for why that ordering is exactly what a single
+backward-taken loop branch (vs. `median`'s nested data-dependent
+branches) predicts.
+
+## 8. `rv_qsort`/`rv_rsort`/`rv_towers`/`rv_multiply` — whole compiled programs, not just one function
+
+Every kernel through §7 is still a single translated function spliced
+into a hand-written driver. `verif/bench/rvtests_kernels.py` adds 4 of
+`riscv-tests`' own benchmark PROGRAMS (`benchmarks/`, BSD-3-Clause, the
+same suite `median.c` came from, commit
+`fbf2e99730936310d54ed356467d2178d05d3328`): **qsort** (recursive
+quicksort), **rsort** (iterative radix sort), **towers** (recursive
+Towers of Hanoi over linked lists), **multiply** (software multiply --
+shift-and-add, deliberately *not* using the `MUL` instruction). Each
+links the benchmark's own `bench.c` (compiled with `main` renamed to
+`bench`) together with the suite's own `mem.c` (`memcpy`/`memset`) --
+the first kernels in this suite with more than one compiled translation
+unit and with real linked global data, not just one function's locals.
+
+Carried over unmodified from the sibling QUADRA Ultra project's own
+`verif/xbench/rvtests_kernels.py` + `verif/bench/c_import.py` (a small
+mini-linker: places global data from `DATA_OFF`, resolves `%hi`/`%lo`/
+`la`/`call`/`tail`, renames per-file local labels so two linked files
+can both use `.L1` -- no instruction is hand-edited, reordered or
+unrolled). That project's `RVTESTS_PLAN.md` fixed the exact 4
+programs/inputs in advance: `qsort`/`rsort` sort the first 512 of the
+suite's 2048-element dataset (capped because of a 200k-retirement limit
+on a reference simulator used in that project, not relevant here, but
+the input was kept identical for comparability); `towers` runs the
+suite's own default (7 discs); `multiply` runs the suite's own
+100-element dataset. Pinned compiled asm lives under
+`verif/bench/c_src/rvtests/<program>/out/{bench.s,mem.s}`.
+
+The driver: sets `sp` (stack top at `BASE + 0xF000`, page-aligned so one
+`LUI` suffices), calls `bench()` with `JAL ra`, re-materializes
+`BASE_REG`, stores `bench()`'s return value (0 = the suite's own
+internal verify passed) to `RESULT`, then the standard DONE +
+register-dump postamble -- identical convention to every other kernel,
+so both runners accept it unchanged; `instr_mix()` (`kernels.py`) was
+widened from counting only `LW`/`SW` to the full RV32I load/store
+mnemonic sets (`packer.isa.LOADS`/`STORES`) specifically because these
+are the first kernels in the suite to use `LBU`/`SB` (the linked-in
+`memcpy`'s byte-copy loop) -- confirmed to change nothing for any
+earlier kernel, since none of them ever emit a byte/half load or store.
+
+**Results (full state cross-checked identically to every other kernel,
+§5): `rsort` 3.19×, `multiply` 2.83×, `towers` 2.06×, `qsort` 2.00×** --
+none set a new best or worst (`matmul2x2` 3.75×/`median` 1.94× still
+hold across all 16), but they split cleanly into two bands by
+recursion, not program size: `qsort`/`towers` are genuinely recursive
+and land near 2×; `rsort`/`multiply` are iterative once `bench()`
+starts and land at 2.8×-3.2×, within the hand-written kernels' own
+range. Every recursive call is a `JAL`/`JALR` QUADRA must dispatch
+alone (`SPEC.md` §4) plus real register-spill `SW`/`LW` pairs around it
+-- overhead that compounds with call depth, unlike a loop's single
+backward branch.

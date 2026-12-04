@@ -36,9 +36,12 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import kernels  # noqa: E402
 import c_kernels  # noqa: E402
+import c_loop_kernels  # noqa: E402
+import rvtests_kernels  # noqa: E402
 import run_baseline_kernel  # noqa: E402
 
-ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS}
+ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS, **c_loop_kernels.LOOP_KERNELS,
+               **rvtests_kernels.RV_KERNELS}
 
 _MEMWRITE_RE = re.compile(r"MEMWRITE: addr=0x([0-9a-fA-F]+) data=0x([0-9a-fA-F]+)")
 _BENCH_RE = re.compile(r"BENCH: core=quadra kernel=(\S+) cycles=")

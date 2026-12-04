@@ -36,6 +36,7 @@ if _PACKER_DIR not in sys.path:
     sys.path.insert(0, _PACKER_DIR)
 
 from packer.instruction import parse_asm  # noqa: E402
+from packer.isa import LOADS, STORES  # noqa: E402
 
 BASE_HI20 = 0x80000          # LUI immediate -> BASE_REG = 0x8000_0000
 BASE_REG = 31
@@ -94,10 +95,14 @@ def _is_dump_store(i):
 def instr_mix(instrs):
     """Fraction of the (fully-assembled, preamble+postamble included, but
     EXCLUDING the register-dump verification tail) instruction stream
-    that is LW or SW -- the metric used to target memcpy's 80-90% LW/SW
-    mix."""
+    that is any load or store (LW/SW and, for the riscv-tests kernels in
+    rvtests_kernels.py, LB/LBU/LH/LHU/SB/SH too) -- the metric used to
+    target memcpy's 80-90% LW/SW mix. Every pre-existing hand-written/
+    compiled kernel only ever emits LW/SW, so widening this from
+    ("LW","SW") to the full LOADS|STORES sets changes nothing for any of
+    them -- confirmed by rerunning the full suite after this change."""
     relevant = [i for i in instrs if not _is_dump_store(i)]
-    n_memory = sum(1 for i in relevant if i.mnemonic in ("LW", "SW"))
+    n_memory = sum(1 for i in relevant if i.mnemonic in LOADS or i.mnemonic in STORES)
     return n_memory / len(relevant)
 
 

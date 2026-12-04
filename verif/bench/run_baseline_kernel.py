@@ -19,9 +19,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 import kernels  # noqa: E402
 import c_kernels  # noqa: E402
+import c_loop_kernels  # noqa: E402
+import rvtests_kernels  # noqa: E402
 import flat_asm  # noqa: E402
 
-ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS}
+ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS, **c_loop_kernels.LOOP_KERNELS,
+               **rvtests_kernels.RV_KERNELS}
 
 BASE_ADDR = 0x00400000
 TESTBENCH_BIN = os.path.expanduser(
@@ -67,9 +70,9 @@ def run_kernel(name, tmp_dir="/tmp/qbench"):
         f"+dump_done_addr=0x{dump_done_addr:08x}",
         f"+dump_done_val={kernels.DUMP_DONE_VALUE}",
         f"+kernel_name={name}",
-        "+max_cycles=20000",
+        "+max_cycles=500000",
     ]
-    result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(args, capture_output=True, text=True, timeout=180)
     out = result.stdout
 
     cycles = None

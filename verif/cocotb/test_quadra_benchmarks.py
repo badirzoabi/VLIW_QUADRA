@@ -36,8 +36,10 @@ if _PACKER_DIR not in sys.path:
 from packer.packer import assemble  # noqa: E402
 import kernels  # noqa: E402
 import c_kernels  # noqa: E402
+import c_loop_kernels  # noqa: E402
+import rvtests_kernels  # noqa: E402
 
-MAX_CYCLES = 2000
+MAX_CYCLES = 200000
 MAX_EXTRA_CYCLES = 200  # for the register-dump tail, after DONE_OFFSET is observed
 
 
@@ -155,3 +157,43 @@ async def test_sequential_sum(dut):
 @cocotb.test()
 async def test_median_c(dut):
     await _run_kernel(dut, "median", c_kernels.median)
+
+
+@cocotb.test()
+async def test_vvadd_loop(dut):
+    await _run_kernel(dut, "vvadd_loop", c_loop_kernels.vvadd_loop)
+
+
+@cocotb.test()
+async def test_dot_loop(dut):
+    await _run_kernel(dut, "dot_loop", c_loop_kernels.dot_loop)
+
+
+@cocotb.test()
+async def test_fir_loop(dut):
+    await _run_kernel(dut, "fir_loop", c_loop_kernels.fir_loop)
+
+
+@cocotb.test()
+async def test_matmul_loop(dut):
+    await _run_kernel(dut, "matmul_loop", c_loop_kernels.matmul_loop)
+
+
+@cocotb.test()
+async def test_rv_qsort(dut):
+    await _run_kernel(dut, "rv_qsort", rvtests_kernels.RV_KERNELS["rv_qsort"])
+
+
+@cocotb.test()
+async def test_rv_rsort(dut):
+    await _run_kernel(dut, "rv_rsort", rvtests_kernels.RV_KERNELS["rv_rsort"])
+
+
+@cocotb.test()
+async def test_rv_towers(dut):
+    await _run_kernel(dut, "rv_towers", rvtests_kernels.RV_KERNELS["rv_towers"])
+
+
+@cocotb.test()
+async def test_rv_multiply(dut):
+    await _run_kernel(dut, "rv_multiply", rvtests_kernels.RV_KERNELS["rv_multiply"])

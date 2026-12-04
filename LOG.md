@@ -437,3 +437,103 @@ both gets a short entry here plus the full writeup there.
   baseline's instruction 21 are both the architecturally correct return
   point on their own side). `median` is the only kernel that calls into
   anything, so the only one where this could arise.
+
+## 2026-12-02
+
+- **[CHANGE]** Added 4 more realistic compiled-C loop kernels
+  (`vvadd_loop`, `dot_loop`, `fir_loop`, `matmul_loop`), bringing the
+  benchmark suite from 8 to 12 kernels. Unlike `median` (a single
+  compiled leaf function at a fixed, tiny N), these use a real *runtime*
+  loop trip count (N=32 vector add/dot product, 16 outputs/8 taps FIR,
+  6×6 matrix multiply) rather than unrolling the computation away at
+  compile time — ported unmodified from the sibling QUADRA Ultra
+  (out-of-order) project's own `verif/xbench/c_loop_kernels.py`, built
+  there specifically to be more realistic than this project's own
+  hand-written/fully-unrolled set, and already targeting the same
+  `packer.instruction.parse_asm` + `gcc_asm_import.translate_gcc_asm`
+  pipeline and driver convention `median` uses. Added as
+  `verif/bench/c_loop_kernels.py` and wired into `run_baseline_kernel.py`,
+  `test_quadra_benchmarks.py`, and `compare_states.py` by merging
+  `LOOP_KERNELS` into each file's `ALL_KERNELS` dict, same pattern as
+  `c_kernels.C_KERNELS` — zero changes needed to `kernels.py` itself or
+  to either runner's correctness-checking/cross-core-diff logic.
+  `matmul_loop` is also the first kernel in the suite with a real stack
+  frame (saves/restores a callee-saved register across its own inner
+  loop via `sp`/`s0`). Raised `test_quadra_benchmarks.py`'s `MAX_CYCLES`
+  2000 → 6000 to give `matmul_loop`'s longer runtime trip count headroom.
+  **Results: all 12 kernels MATCH on both cores** (correctness) **and
+  are byte-for-byte state-identical** (register-dump cross-core diff,
+  `compare_states.py`) **except each kernel's own `ra`, for the same
+  verified-correct layout-dependent-return-address reason `median`
+  already established** — 5 kernels now exhibit that expected exception
+  (median + the 4 new loop kernels, since all 5 are the only kernels
+  that call into a function). Speedups: `vvadd_loop` 2.39×, `matmul_loop`
+  2.61×, `fir_loop` 2.71×, `dot_loop` 2.76× — all below every hand-written
+  kernel's range (3.00×-3.75×) but above `median`'s 1.94×, consistent
+  with each having exactly one backward-taken loop branch (real but
+  bounded per-iteration overhead) rather than `median`'s nested
+  data-dependent branches. Updated `reports/benchmark_report.html`
+  (new "fifth adversary group" note, a second own-scale chart since
+  `matmul_loop`'s baseline cycle count (4377) is ~19× the first chart's
+  max and would otherwise flatten every other bar, updated results
+  table/banners/exact-commands/footer) and `measure_flow.md` (new §7,
+  updated §4 results table and §5 exception count).
+
+## 2026-12-02 (continued)
+
+- **[CHANGE]** Added 4 more benchmark kernels: `riscv-tests`' own whole
+  benchmark PROGRAMS (`qsort` recursive quicksort, `rsort` iterative
+  radix sort, `towers` recursive Towers of Hanoi, `multiply` software
+  shift-and-add multiply -- no `MUL` instruction), bringing the suite
+  from 12 to 16 kernels. Unlike every earlier kernel (one compiled
+  function or one hand-written straight-line body), these are whole
+  programs: each benchmark's own `bench.c` (compiled with `main` renamed
+  `bench`) is linked together with the suite's own `mem.c`
+  (`memcpy`/`memset`), the first kernels in this suite with more than
+  one compiled translation unit and real linked global data. Ported
+  unmodified from the sibling QUADRA Ultra project's own
+  `verif/xbench/rvtests_kernels.py` + `c_import.py` (a small mini-linker
+  resolving data placement and `%hi`/`%lo`/`la`/`call`/`tail`
+  relocations -- not scheduling, just what a real linker would do) and
+  its pinned per-program compiled asm (`c_src/rvtests/<program>/out/`,
+  BSD-3-Clause, same suite `median` came from). Inputs match that
+  project's own `RVTESTS_PLAN.md` exactly (qsort/rsort: first 512 of the
+  suite's 2048-element dataset; towers: 7 discs; multiply: 100-element
+  dataset) for direct comparability -- confirmed the baseline and QUADRA
+  cycle counts measured here are bit-for-bit identical to that project's
+  own already-published numbers for all 4 programs. Added as
+  `verif/bench/rvtests_kernels.py` + `verif/bench/c_import.py` +
+  `verif/bench/c_src/rvtests/`, wired into all 3 integration points
+  (`run_baseline_kernel.py`, `test_quadra_benchmarks.py`,
+  `compare_states.py`) the same `RV_KERNELS` dict-merge pattern as every
+  earlier addition. Widened `kernels.instr_mix()` from counting only
+  `LW`/`SW` to the full RV32I load/store mnemonic sets
+  (`packer.isa.LOADS`/`STORES`), since the linked-in `memcpy` is the
+  first code in this suite to emit `LBU`/`SB` -- reran the full suite
+  after the change and confirmed every earlier kernel's reported LW/SW%
+  is unchanged (none of them ever emit a byte/half load or store).
+  Bumped `test_quadra_benchmarks.py`'s `MAX_CYCLES` 6000 → 200000 and
+  `run_baseline_kernel.py`'s `+max_cycles=`/subprocess timeout
+  accordingly, since these programs run tens of thousands of cycles
+  (qsort/rsort are the longest-running kernels in the suite by a wide
+  margin) -- still only single-digit seconds of real wall-clock time per
+  kernel even on QUADRA's slower cocotb-stepped simulation.
+  **Results: all 16 kernels MATCH on both cores and are byte-for-byte
+  state-identical** (register-dump cross-core diff) **except each
+  kernel's own `ra`**, now 9 kernels total (median + 4 loop + all 4
+  riscv-tests programs, since all 9 call into a function) for the same
+  verified-correct reason established earlier. Speedups: `rsort` 3.19×,
+  `multiply` 2.83×, `towers` 2.06×, `qsort` 2.00× -- neither a new best
+  nor worst (`matmul2x2` 3.75×/`median` 1.94× still hold), but split
+  cleanly by recursion: `qsort`/`towers` (genuinely recursive) land near
+  2×; `rsort`/`multiply` (iterative once `bench()` starts) land at
+  2.8×-3.2×, within the hand-written kernels' own range -- consistent
+  with every recursive call costing QUADRA a lone-dispatched
+  `JAL`/`JALR` bundle plus real register-spill overhead, compounding
+  with call depth in a way one loop's single backward branch does not.
+  Updated `reports/benchmark_report.html` (new "sixth adversary group"
+  note, a third own-scale chart since `rsort`'s baseline cycle count
+  (154,934) is ~665× the first chart's max, updated results
+  table/banners/exact-commands/footer, an addendum to the "Why QUADRA
+  isn't a flat 4×" analysis) and `measure_flow.md` (new §8, updated §4
+  results table and §5 exception count).

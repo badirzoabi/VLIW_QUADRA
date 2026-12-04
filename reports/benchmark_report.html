@@ -55,7 +55,7 @@
 <body>
 <main>
   <h1>QUADRA vs. Baseline — Benchmark Report</h1>
-  <div class="subtitle">Phase 3 performance comparison (work PLAN.txt): 8 benchmark kernels, run for real on both the QUADRA RTL and a standard 5-stage scalar pipelined RISC-V core — including a deliberate hunt for the best- and worst-case speedup, and one kernel compiled from real C rather than hand-written.</div>
+  <div class="subtitle">Phase 3 performance comparison (work PLAN.txt): 16 benchmark kernels, run for real on both the QUADRA RTL and a standard 5-stage scalar pipelined RISC-V core — including a deliberate hunt for the best- and worst-case speedup, 1 kernel compiled from real C rather than hand-written, 4 more realistic compiled-C loop kernels with real runtime trip counts, and 4 whole compiled programs from <code>riscv-tests</code> (quicksort, radix sort, recursive Towers of Hanoi, software multiply).</div>
 
   <div class="meta-grid">
     <div class="meta-card"><div class="label">QUADRA DUT</div><div class="value">Real RTL via <code>verif/adapter/quadra_top_adapter.sv</code> (<code>quadra_if/id/regfile/ex/wb</code>, unmodified), driven by cocotb — <code>verif/cocotb/test_quadra_benchmarks.py</code></div></div>
@@ -65,7 +65,7 @@
   </div>
 
   <div class="summary-banner">
-    <span class="count">8 / 8</span>
+    <span class="count">16 / 16</span>
     <span>kernels: correct results on both cores, real measured cycle counts</span>
   </div>
   <div class="summary-banner" style="background:var(--card-bg); color:var(--fg); border:1px solid var(--border);">
@@ -96,7 +96,19 @@
     <strong>A fourth, more honest adversary: real compiled C.</strong> All 7 kernels above are hand-written and (except the branch-free ones) carefully unrolled — not at all how a compiler shapes code. <code>median</code> is <code>riscv-tests</code>' real median-filter kernel (BSD-3-Clause), compiled standalone with <code>riscv64-unknown-elf-gcc -O1 -march=rv32im -mabi=ilp32</code> and translated from GCC's pseudo-op dialect straight into the packer's input IR (<code>verif/bench/gcc_asm_import.py</code>) — genuine compiler register allocation, genuine nested data-dependent branches, and genuine backward branches forming its loop back-edge (the first kernel in this suite to exercise QUADRA's backward-branch predictor, <code>SPEC.md</code> §8, with real compiler output rather than a hand-placed directed test). <strong>This is the actual worst case, by a wide margin: 1.94×</strong> — QUADRA cycles=120 for just 50 bundles (57 instructions packed only 1.14-wide on average, far below any hand-written kernel), baseline cycles=233 (a +176 overhead over its own instruction count, dwarfing every other kernel's overhead). Branch-heavy, data-dependent, compiler-shaped code is where QUADRA's advantage shrinks the most — neither memory-boundedness nor pure dependency-chain depth came close to showing this on their own.
   </div>
 
-  <h2>Cycle count — lower is faster</h2>
+  <div class="note">
+    <strong>A fifth adversary group: more realistic compiled-C loop kernels, not just fully unrolled.</strong> <code>median</code> above is a real compiled leaf function, but the other 7 are still hand-written and fully unrolled at a tiny, hand-picked N — the single best case for a static scheduler. <code>verif/bench/c_loop_kernels.py</code> adds the same four computations (vector add, dot product, FIR, matrix multiply) written as plain C loops with a real <em>runtime</em> trip count — compiled standalone (<code>riscv64-unknown-elf-gcc 13.2.0 -S -O1 -march=rv32im -mabi=ilp32</code>), carried over unmodified from the sibling QUADRA Ultra (out-of-order) project's own benchmark suite, where they were built specifically to be more realistic than this project's own fully-unrolled set: a single loop body executed N=32 (vector add, dot product), 16-output/8-tap (FIR), or 6×6 (matrix multiply) times, rather than N unrolled copies. <code>matmul_loop</code> is also the first kernel in this suite with a real stack frame (<code>addi sp,sp,-16</code> / <code>sw s0,12(sp)</code> to save a callee-saved register across its own inner loop) — genuine compiler-generated function-call overhead on top of the loop itself.
+    <br><br>
+    Speedups land at <strong>2.39×-2.76×</strong> — worse than every hand-written/unrolled kernel (3.00×-3.75×) but noticeably better than <code>median</code>'s 1.94×. That ordering makes sense: each of these four has exactly <em>one</em> backward-taken loop-closing branch, predicted correctly on every iteration but the last (so the mispredict cost is paid once, not repeatedly), whereas <code>median</code> has real nested, data-dependent conditional branches inside its loop body as well. Real loop overhead (induction-variable increments, the bound check, the one branch) still costs real cycles every iteration that a hand-unrolled kernel never pays at all — see the analysis below.
+  </div>
+
+  <div class="note">
+    <strong>A sixth adversary group: whole compiled programs, not just one function.</strong> Every kernel above — even <code>median</code> and the 4 loop kernels — is still a single translated function spliced into a hand-written driver. <code>verif/bench/rvtests_kernels.py</code> adds 4 of <code>riscv-tests</code>' own benchmark <em>programs</em> (<code>benchmarks/</code>, BSD-3-Clause, the same suite <code>median</code> came from): <strong>qsort</strong> (quicksort, recursive), <strong>rsort</strong> (radix sort, iterative), <strong>towers</strong> (recursive Towers of Hanoi over linked lists), and <strong>multiply</strong> (software multiply — shift-and-add, deliberately <em>not</em> using the <code>MUL</code> instruction). Each is its own compiled C source plus the suite's own <code>mem.c</code> (for <code>memcpy</code>/<code>memset</code>) linked together by a small mini-linker (<code>verif/bench/c_import.py</code>) that resolves real global-data placement and <code>%hi</code>/<code>%lo</code>/<code>la</code>/<code>call</code>/<code>tail</code> relocations — the first kernels in this suite with more than one compiled translation unit and with real linked global data, not just a function's own locals. Carried over unmodified from the sibling QUADRA Ultra project's own <code>verif/xbench/</code> (its <code>RVTESTS_PLAN.md</code> fixed the exact programs/inputs/exclusions in advance — FP and multi-core benchmarks in the same suite are excluded since neither core has FP or multiple cores). Inputs: <code>qsort</code>/<code>rsort</code> sort the first 512 of the suite's 2048-element dataset; <code>towers</code> runs the suite's own default (7 discs); <code>multiply</code> runs the suite's own 100-element dataset.
+    <br><br>
+    Speedups: <strong><code>rsort</code> 3.19×</strong>, <code>multiply</code> 2.83×, <code>towers</code> 2.06×, <code>qsort</code> 2.00× — none set a new best or worst (<code>matmul2x2</code> 3.75× and <code>median</code> 1.94× still hold across all 16), but they split into two clear bands that line up with recursion, not program size: <code>qsort</code> and <code>towers</code> are genuinely <strong>recursive</strong> (quicksort's partition calls itself; Hanoi's move calls itself) and land near 2×, while <code>rsort</code> and <code>multiply</code> are <strong>iterative</strong> (radix sort's passes, the shift-and-add loop) and land at 2.8×-3.2×, within reach of the hand-written kernels' own range. Every recursive call is a <code>JAL</code>/<code>JALR</code> that QUADRA must dispatch alone in its own bundle (<code>SPEC.md</code> §4) plus real register-spill <code>SW</code>/<code>LW</code> pairs around it to save/restore caller state — overhead a straight-line loop never pays, and overhead that compounds with call depth in a way a single loop's one backward branch does not.
+  </div>
+
+  <h2>Cycle count — lower is faster (hand-written/unrolled kernels)</h2>
   <div class="legend">
     <span><span class="swatch" style="background:var(--bar-quadra)"></span>QUADRA (4-wide VLIW)</span>
     <span><span class="swatch" style="background:var(--bar-base)"></span>Baseline (scalar 5-stage)</span>
@@ -168,6 +180,92 @@
     </div>
   </div>
 
+  <h2>Cycle count — lower is faster (realistic compiled-C loop kernels, own scale)</h2>
+  <div class="note" style="margin-bottom:12px;">
+    Plotted on its own scale, not the chart above's — <code>matmul_loop</code>'s baseline cycle count (4377) is roughly 19× the first chart's own max (<code>median</code>'s 233), so sharing one scale would flatten every bar above to an invisible sliver.
+  </div>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--bar-quadra)"></span>QUADRA (4-wide VLIW)</span>
+    <span><span class="swatch" style="background:var(--bar-base)"></span>Baseline (scalar 5-stage)</span>
+  </div>
+  <div class="chart">
+    <div class="chart-row">
+      <div class="kname">vvadd_loop</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:5.5%">241</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:13.2%">576</div></div>
+      </div>
+      <div class="speedup">2.39×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">dot_loop</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:4.8%">210</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:13.3%">580</div></div>
+      </div>
+      <div class="speedup">2.76×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">fir_loop</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:20.6%">900</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:55.7%">2436</div></div>
+      </div>
+      <div class="speedup">2.71×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">matmul_loop</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:38.4%">1679</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:100%">4377</div></div>
+      </div>
+      <div class="speedup">2.61×</div>
+    </div>
+  </div>
+
+  <h2>Cycle count — lower is faster (riscv-tests whole programs, own scale)</h2>
+  <div class="note" style="margin-bottom:12px;">
+    Own scale again — <code>rsort</code>'s baseline cycle count (154,934) is roughly 665× the first chart's max.
+  </div>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--bar-quadra)"></span>QUADRA (4-wide VLIW)</span>
+    <span><span class="swatch" style="background:var(--bar-base)"></span>Baseline (scalar 5-stage)</span>
+  </div>
+  <div class="chart">
+    <div class="chart-row">
+      <div class="kname">towers</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:6.4%">9,957</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:13.2%">20,499</div></div>
+      </div>
+      <div class="speedup">2.06×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">multiply</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:12.9%">19,923</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:36.4%">56,415</div></div>
+      </div>
+      <div class="speedup">2.83×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">qsort</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:25.9%">40,161</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:51.9%">80,355</div></div>
+      </div>
+      <div class="speedup">2.00×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">rsort</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:31.3%">48,521</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:100%">154,934</div></div>
+      </div>
+      <div class="speedup">3.19×</div>
+    </div>
+  </div>
+
   <h2>Full results</h2>
   <table>
     <thead><tr>
@@ -183,14 +281,22 @@
       <tr><td>independent_alu <span class="cat">(N=16, no loads)</span></td><td class="num">47.2%</td><td class="num">36</td><td class="num">11</td><td class="num">13</td><td class="num">40</td><td class="num">3.08×</td><td class="status">MATCH</td></tr>
       <tr><td>sequential_sum <span class="cat">(N=8, serial chain)</span></td><td class="num">48.6%</td><td class="num">37</td><td class="num">17</td><td class="num">19</td><td class="num">65</td><td class="num">3.42×</td><td class="status">MATCH</td></tr>
       <tr style="background:color-mix(in srgb, var(--pass-bg) 55%, transparent);"><td>median <span class="cat">(N=8, real compiled C, riscv-tests)</span></td><td class="num">35.1%</td><td class="num">57</td><td class="num">50</td><td class="num">120</td><td class="num">233</td><td class="num"><strong>1.94× (worst)</strong></td><td class="status">MATCH</td></tr>
+      <tr><td>vvadd_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">16.7%</td><td class="num">57</td><td class="num">25</td><td class="num">241</td><td class="num">576</td><td class="num">2.39×</td><td class="status">MATCH</td></tr>
+      <tr><td>dot_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">15.4%</td><td class="num">59</td><td class="num">27</td><td class="num">210</td><td class="num">580</td><td class="num">2.76×</td><td class="status">MATCH</td></tr>
+      <tr><td>fir_loop <span class="cat">(16 outputs, 8 taps, real C loop)</span></td><td class="num">11.4%</td><td class="num">68</td><td class="num">31</td><td class="num">900</td><td class="num">2436</td><td class="num">2.71×</td><td class="status">MATCH</td></tr>
+      <tr><td>matmul_loop <span class="cat">(6×6 × 6×6, real C loop + stack frame)</span></td><td class="num">11.3%</td><td class="num">86</td><td class="num">40</td><td class="num">1679</td><td class="num">4377</td><td class="num">2.61×</td><td class="status">MATCH</td></tr>
+      <tr><td>rsort <span class="cat">(radix sort, 512 ints, riscv-tests)</span></td><td class="num">32.1%</td><td class="num">345</td><td class="num">251</td><td class="num">48,521</td><td class="num">154,934</td><td class="num">3.19×</td><td class="status">MATCH</td></tr>
+      <tr><td>multiply <span class="cat">(software multiply, 100 pairs, riscv-tests)</span></td><td class="num">29.2%</td><td class="num">187</td><td class="num">116</td><td class="num">19,923</td><td class="num">56,415</td><td class="num">2.83×</td><td class="status">MATCH</td></tr>
+      <tr><td>towers <span class="cat">(Hanoi, 7 discs, recursive, riscv-tests)</span></td><td class="num">34.8%</td><td class="num">335</td><td class="num">250</td><td class="num">9,957</td><td class="num">20,499</td><td class="num">2.06×</td><td class="status">MATCH</td></tr>
+      <tr><td>qsort <span class="cat">(quicksort, 512 ints, recursive, riscv-tests)</span></td><td class="num">30.5%</td><td class="num">256</td><td class="num">183</td><td class="num">40,161</td><td class="num">80,355</td><td class="num">2.00×</td><td class="status">MATCH</td></tr>
     </tbody>
   </table>
   <div class="note">
-    <strong>"Result: MATCH"</strong> means every kernel's output was independently checked against its own hand-computed expected value (not DUT-vs-DUT) on <em>both</em> cores before any cycle count was recorded — see each kernel's <code>expected</code> dict in <code>verif/bench/kernels.py</code> (<code>verif/bench/c_kernels.py</code> for <code>median</code>).
+    <strong>"Result: MATCH"</strong> means every kernel's output was independently checked against its own hand-computed expected value (not DUT-vs-DUT) on <em>both</em> cores before any cycle count was recorded — see each kernel's <code>expected</code> dict in <code>verif/bench/kernels.py</code> (<code>verif/bench/c_kernels.py</code> for <code>median</code>, <code>verif/bench/c_loop_kernels.py</code> for the 4 realistic loop kernels, <code>verif/bench/rvtests_kernels.py</code> for the 4 riscv-tests programs — <code>qsort</code>/<code>rsort</code> check all 512 sorted output words against Python's own <code>sorted()</code> of the same input; <code>towers</code>/<code>multiply</code> check the suite's own <code>main()</code> return value, 0 meaning its own internal verify step passed).
   </div>
 
   <div class="note">
-    <strong>Beyond "the output matches": a direct register-file and memory diff, DUT vs. DUT.</strong> Every kernel's postamble now also dumps all 32 architectural registers to a fixed memory region (<code>kernels.REG_DUMP_OFFSET</code>) after its timed completion (so this never inflates the cycle counts above), and <code>verif/bench/compare_states.py</code> reads that dump back from <em>both</em> cores and diffs it value-for-value against each other — not against a hand-computed reference. Result: <strong>all 32 registers + every result address are byte-for-byte identical on both cores, for all 8 kernels</strong>, with exactly one expected exception: <code>median</code>'s <code>ra</code> (x1) differs (QUADRA <code>0x110</code> vs. baseline <code>0x00400054</code>) because it's a return address, and the two cores lay out code at different granularities (QUADRA: 16 bytes/bundle; baseline: 4 bytes/instruction) — verified arithmetically to be exactly bundle 17 vs. instruction 21, i.e. the architecturally correct return point on each side, not a bug. <code>median</code> is the only kernel that calls into anything (<code>JAL ra, median</code>), so it's the only one where this divergence could even arise.
+    <strong>Beyond "the output matches": a direct register-file and memory diff, DUT vs. DUT.</strong> Every kernel's postamble now also dumps all 32 architectural registers to a fixed memory region (<code>kernels.REG_DUMP_OFFSET</code>) after its timed completion (so this never inflates the cycle counts above), and <code>verif/bench/compare_states.py</code> reads that dump back from <em>both</em> cores and diffs it value-for-value against each other — not against a hand-computed reference. Result: <strong>all 32 registers + every result address are byte-for-byte identical on both cores, for all 16 kernels</strong>, with exactly 9 expected exceptions — one per kernel that calls into a function (<code>JAL ra, ...</code>): <code>median</code>, the 4 loop kernels, and all 4 <code>riscv-tests</code> programs (every one of which calls its own <code>bench()</code> entry point, and <code>qsort</code>/<code>towers</code> additionally call themselves recursively many times at runtime — none of which changes that exactly one register, <code>ra</code>, ends up architecturally different). E.g. <code>median</code>: QUADRA <code>0x110</code> vs. baseline <code>0x00400054</code>; <code>rv_qsort</code>: QUADRA <code>0x20</code> vs. baseline <code>0x0040000c</code> — because <code>ra</code> holds a return address, and the two cores lay out code at different granularities (QUADRA: 16 bytes/bundle; baseline: 4 bytes/instruction). Every one of the 9 was verified arithmetically to be exactly the architecturally correct return point on each side, not a bug — the 7 hand-written straight-line kernels never call anything, so this divergence can't arise for them at all.
   </div>
 
   <h2>Why QUADRA isn't a flat 4×, and why MUL-heavy kernels win more</h2>
@@ -202,6 +308,10 @@
     Net effect: the two most <code>MUL</code>-dense kernels, <code>fir4</code> and <code>matmul2x2</code>, post the highest speedups (3.68×, 3.75×); <code>dot_product</code>, despite having the fewest instructions overall, still carries a real (if smaller) multiply tax on the baseline and lands at the lowest of the seven hand-written kernels (3.00×). Memory fraction and dependency-chain depth, the two things this benchmark set was deliberately built to stress, turned out not to move the needle nearly as much.
     <br><br>
     <code>median</code> breaks the "+2 constant tail" pattern entirely, and that's the point of it: QUADRA's cycles − bundles jumps to <strong>+70</strong> (120 cycles for 50 bundles), not +2, because this is the first kernel with real conditional/backward branches in the measured code — some of the packer's own bundles get squashed and refetched on mispredict, a cost none of the seven straight-line/unrolled kernels above ever pay. The baseline absorbs a similarly outsized hit (+176 over its 57 instructions, vs. at most +33 on any hand-written kernel) for the same reason. Both costs are real; QUADRA's is proportionally larger because losing one mispredicted 4-wide bundle is a bigger relative loss than losing one scalar instruction — which is exactly why hand-unrolled, branch-free microkernels overstate QUADRA's advantage relative to how a compiler actually shapes code.
+    <br><br>
+    The four realistic loop kernels break the "+2 constant tail" pattern a different way: cycles − bundles is no longer close to a small constant <em>at all</em> (<strong>+216</strong> for <code>vvadd_loop</code>, +183/+869/+1639 for <code>dot_loop</code>/<code>fir_loop</code>/<code>matmul_loop</code>), because "bundles" here counts the static program once, but the loop body actually executes N/taps/6×6 times at runtime — unlike every fully-unrolled kernel above, where one pass through the bundle stream <em>is</em> the whole computation. Per-iteration overhead (the induction-variable <code>ADDI</code>s, the bound check, the one backward branch) is real work the packer still has to schedule every time around, and it's work a hand-unrolled version of the same computation would have paid once, at compile time, instead. That's the mechanical reason these four land below the hand-written kernels' speedup band: not more <code>MUL</code>s, not more memory traffic, but genuine loop-control overhead repeated N times that unrolling simply deletes.
+    <br><br>
+    The 4 <code>riscv-tests</code> programs split cleanly along a different axis: recursion, not loop overhead. <code>rsort</code> (3.19×) and <code>multiply</code> (2.83×) are iterative — no function calls once their own <code>bench()</code> entry runs — and land close to (in <code>rsort</code>'s case, above) the hand-written kernels' own range. <code>qsort</code> (2.00×) and <code>towers</code> (2.06×) are genuinely recursive, and both land near the bottom of the whole 16-kernel range, just above <code>median</code>. Every recursive call is a <code>JAL</code>/<code>JALR</code> QUADRA must dispatch alone (<code>SPEC.md</code> §4 — no other slot can share a branch/jump's bundle), plus real <code>SW</code>/<code>LW</code> register-spill pairs around it to save/restore caller state on <code>sp</code> — overhead that compounds with call depth and recurs on every single call, not once per loop the way a loop's one backward branch does. This is the same mechanism <code>median</code>'s nested branches exercise, generalized: the more a program's control flow looks like what a real compiler produces (branches, calls, recursion) rather than a straight-line unrolled kernel, the more QUADRA's advantage compresses toward 2×-ish rather than the 3×-4× hand-written kernels show.
   </div>
 
   <h2>Exact commands used</h2>
@@ -209,7 +319,7 @@
     Everything below ran under WSL (Ubuntu 24.04), from a space-free copy of <code>rtl/</code>, <code>verif/</code>, <code>packer/</code> and <code>baseline/riscv-simple-sv/</code> at <code>~/qproj_build/</code> — this repo's own path contains a literal <code>" - "</code> (<code>OneDrive - Technion</code>) which breaks GNU Make's generated Verilator command line (<code>LOG.md</code>). Mirror sync before each run:
     <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cp -r rtl verif packer ~/qproj_build/
 cp -r baseline/riscv-simple-sv ~/qproj_build/baseline/</pre>
-    <strong>1. QUADRA, against the real RTL</strong> (all 8 kernels, one cocotb run — <code>verif/cocotb/test_quadra_benchmarks.py</code>):
+    <strong>1. QUADRA, against the real RTL</strong> (all 16 kernels, one cocotb run — <code>verif/cocotb/test_quadra_benchmarks.py</code>):
     <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">source ~/cocotb_venv/bin/activate
 cd ~/qproj_build/verif/cocotb
 SRC=~/qproj_build/rtl
@@ -226,15 +336,19 @@ verilator -Wno-fatal +define+M_MODULE -I.. -I../../core/common -I../../core/pipe
     --cc --exe --build -Mdir bench_build \
     ../../core/pipeline/toplevel.sv bench_main.cpp \
     --top-module toplevel -o bench_testbench</pre>
-    then run all 8 kernels (assembles each kernel flat via <code>verif/bench/flat_asm.py</code>, writes the <code>$readmemh</code>-format hex files the core's <code>+text_file=</code>/<code>+data_file=</code> plusargs expect, invokes the built binary, parses its printed <code>BENCH:</code>/<code>MEMWRITE:</code> lines):
+    then run all 16 kernels (assembles each kernel flat via <code>verif/bench/flat_asm.py</code>, writes the <code>$readmemh</code>-format hex files the core's <code>+text_file=</code>/<code>+data_file=</code> plusargs expect, invokes the built binary, parses its printed <code>BENCH:</code>/<code>MEMWRITE:</code> lines):
     <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/verif/bench
-python3 run_baseline_kernel.py   # all 8 kernels; or name specific ones, e.g.:
-python3 run_baseline_kernel.py median</pre>
+python3 run_baseline_kernel.py   # all 12 kernels; or name specific ones, e.g.:
+python3 run_baseline_kernel.py matmul_loop</pre>
     The binary itself does the cycle counting (<code>bench_main.cpp</code>): it snoops <code>bus_write_enable</code>/<code>bus_address</code>/<code>bus_write_data</code> every clock edge after reset, incrementing a cycle counter, until the snooped value at <code>+done_addr=</code> equals <code>+done_val=</code> — then prints <code>BENCH: core=baseline kernel=... cycles=N</code> plus one <code>MEMWRITE:</code> line per distinct address ever written, which is what <code>run_baseline_kernel.py</code> checks against each kernel's expected results.
     <br><br>
     <strong>3. median specifically — compiled from real C, not hand-written:</strong> <code>verif/bench/build_c_kernel.sh</code> reproduces the exact compile (<code>riscv64-unknown-elf-gcc -S -O1 -march=rv32im -mabi=ilp32</code> on <code>riscv-tests</code>' <code>median.c</code>); its output is pinned verbatim as <code>c_kernels.py</code>'s <code>_MEDIAN_GCC_ASM</code> string so CI doesn't need the RISC-V toolchain installed. <code>verif/bench/gcc_asm_import.py</code> translates GCC's pseudo-ops (<code>li</code>/<code>mv</code>/<code>j</code>/<code>ret</code>/<code>ble</code>/<code>bgt</code>/<code>beqz</code>/…) into the real RV32I instructions <code>parse_asm</code> already understands, so the translated function plugs into the exact same two runners as every hand-written kernel — no separate measurement path.
     <br><br>
-    <strong>4. Direct register-file/memory diff (both cores against each other):</strong> run the QUADRA suite with its output captured, then diff:
+    <strong>4. The 4 realistic loop kernels:</strong> <code>verif/bench/c_loop_kernels.py</code> pins GCC's output for <code>vvadd</code>/<code>dot</code>/<code>fir</code>/<code>matmul</code> verbatim (same compiler, same flags, as <code>median</code>), carried over unmodified from the sibling QUADRA Ultra project's <code>verif/xbench/c_loop_kernels.py</code> — the same translation pipeline (<code>gcc_asm_import.translate_gcc_asm</code>) and the same driver convention (seed inputs in DMEM, set up <code>a0</code>-<code>a4</code>/<code>sp</code>, <code>JAL ra</code>, DONE + register-dump postamble) as <code>median</code>, so it plugs into both unchanged runners with zero other changes.
+    <br><br>
+    <strong>5. The 4 riscv-tests whole-program kernels:</strong> <code>verif/bench/rvtests_kernels.py</code> pins each program's compiled <code>bench.s</code>/<code>mem.s</code> verbatim under <code>verif/bench/c_src/rvtests/&lt;program&gt;/out/</code> and links them with <code>verif/bench/c_import.py</code> — a small mini-linker that places global data, resolves <code>%hi</code>/<code>%lo</code>/<code>la</code>/<code>call</code>/<code>tail</code>, and renames per-file local labels so two linked files can both use <code>.L1</code> — then feeds the result through the same <code>translate_gcc_asm</code> pseudo-op pass every other compiled kernel uses. Also carried over unmodified from the sibling QUADRA Ultra project (<code>verif/xbench/rvtests_kernels.py</code> + <code>c_import.py</code>), whose <code>RVTESTS_PLAN.md</code> fixed the exact 4 programs/inputs in advance.
+    <br><br>
+    <strong>6. Direct register-file/memory diff (both cores against each other):</strong> run the QUADRA suite with its output captured, then diff:
     <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/verif/cocotb
 make MODULE=test_quadra_benchmarks TOPLEVEL=quadra_top_adapter VERILOG_SOURCES="..." \
      sim &gt; /tmp/quadra_run.log 2&gt;&amp;1
@@ -244,7 +358,7 @@ python3 compare_states.py /tmp/quadra_run.log</pre>
   </div>
 
   <footer>
-    Kernel definitions: <code>verif/bench/kernels.py</code> (asm text, expected values, optional pre-seeded data, register-dump postamble). Compiled-C kernel: <code>verif/bench/c_kernels.py</code>, <code>verif/bench/gcc_asm_import.py</code> (GCC pseudo-op translator), <code>verif/bench/build_c_kernel.sh</code> (compile provenance). Cross-core register/memory diff: <code>verif/bench/compare_states.py</code>. Flat (non-bundled) assembler for the baseline: <code>verif/bench/flat_asm.py</code>. QUADRA cocotb test: <code>verif/cocotb/test_quadra_benchmarks.py</code>. Baseline testbench: <code>baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp</code> (new; the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count). Baseline build/run scripts: <code>verif/bench/build_baseline.sh</code>, <code>verif/bench/run_baseline_kernel.py</code>.
+    Kernel definitions: <code>verif/bench/kernels.py</code> (asm text, expected values, optional pre-seeded data, register-dump postamble). Compiled-C kernel: <code>verif/bench/c_kernels.py</code>, <code>verif/bench/gcc_asm_import.py</code> (GCC pseudo-op translator), <code>verif/bench/build_c_kernel.sh</code> (compile provenance). Realistic compiled-C loop kernels: <code>verif/bench/c_loop_kernels.py</code>. riscv-tests whole-program kernels: <code>verif/bench/rvtests_kernels.py</code>, <code>verif/bench/c_import.py</code> (mini-linker), <code>verif/bench/c_src/rvtests/</code> (pinned per-program compiled asm). The loop kernels and the riscv-tests kernels are both ported unmodified from the sibling QUADRA Ultra project's <code>verif/xbench/</code>. Cross-core register/memory diff: <code>verif/bench/compare_states.py</code>. Flat (non-bundled) assembler for the baseline: <code>verif/bench/flat_asm.py</code>. QUADRA cocotb test: <code>verif/cocotb/test_quadra_benchmarks.py</code>. Baseline testbench: <code>baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp</code> (new; the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count). Baseline build/run scripts: <code>verif/bench/build_baseline.sh</code>, <code>verif/bench/run_baseline_kernel.py</code>.
   </footer>
 </main>
 </body>
