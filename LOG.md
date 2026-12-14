@@ -537,3 +537,87 @@ both gets a short entry here plus the full writeup there.
   table/banners/exact-commands/footer, an addendum to the "Why QUADRA
   isn't a flat 4×" analysis) and `measure_flow.md` (new §8, updated §4
   results table and §5 exception count).
+
+## 2026-12-14
+
+- **[CHANGE]** Prototyped `SPEC.md`'s own flagged Phase-1.5 experiment:
+  whether a wider packer lookahead window (8, 16, unbounded-within-
+  basic-block) improves bundle utilization/IPC enough to justify the
+  extra packer complexity, measured against real RTL rather than a
+  software model. First confirmed, empirically, that simply raising
+  `LOOKAHEAD_WINDOW` on the existing strict packer (`packer/packer/
+  packer.py`) is a complete no-op — identical bundle counts/words across
+  window=4/8/16 for all 12 kernels — because the packer's own hard
+  "strict oldest-in-program-order, never reach past a blocker" rule
+  means a wider window is never actually consulted beyond the 4
+  instructions needed to fill a bundle. Built a true out-of-order list
+  scheduler instead, `packer/packer/relaxed_packer.py` (window=8,
+  intentionally kept separate from `packer.py`, not imported by
+  production code): each round scans the whole window and may skip a
+  blocked instruction while still filling the bundle with a later,
+  independent one, deferring the blocked instruction to a future round
+  — bounded to one basic block at a time (branches/jumps are never
+  reordered, exactly as in the strict packer). Built a companion A/B
+  RTL benchmark (`verif/cocotb/test_relaxed_packer_bench.py`) running
+  all 12 kernels through both packers on real RTL (cocotb/Verilator),
+  checking both cycle count and correctness against each kernel's own
+  expected values, not just a static bundle-count proxy.
+- **[ISSUE] (resolved, prototype-only — does not affect production)**
+  The relaxed scheduler's first full run found a genuine race:
+  `matmul2x2`'s benchmark-harness completion-flag store (`SW DONE_REG,
+  DONE_OFFSET(BASE_REG)`) has no register/address conflict with the
+  result stores it's meant to be reported after, so a purely hazard-
+  driven out-of-order scheduler is free to legally retire it a bundle
+  early — racing the test harness's "poll DONE then immediately read
+  results" convention (wrong result observed at matmul2x2's `0x8c`
+  offset: got 0, expected 50). Confirmed via an independent static
+  hazard check (no rule violations) plus direct bundle-position
+  inspection. A first fix attempt (fencing the harness's postamble by
+  splitting program text at the first DONE-flag write) fixed the 7
+  straight-line kernels but broke `median` and all 4 loop kernels with
+  `PackerError: undefined label referenced` — their instruction stream
+  places the postamble textually *between* the call site and the
+  callee's compiled body (`driver_asm + JAL + postamble + compiled_fn`),
+  so a positional text split separates a `JAL` from its own target
+  label. **Adopted fix instead:** a general rule in
+  `relaxed_packer.py` — a store never jumps ahead of any *other* store
+  still pending this round, even a provably address-disjoint one (total
+  store ordering; loads and ALU ops are unaffected and still reorder
+  freely). Simpler, more general, and correctly handles the call-based
+  kernels with no special-casing.
+- **[ISSUE] (open, prototype-only — does not affect production)** Two
+  of the four real-loop kernels fail outright under the relaxed
+  scheduler even after the store-ordering fix: `dot_loop` computes a
+  wrong final result (got 276, expected 1325), and `matmul_loop` (the
+  only nested-loop kernel in the suite) hangs, never reaching its DONE
+  flag within 200,000 cycles. Working, unconfirmed hypothesis: a loop-
+  carried dependency across the loop's own backward branch (a register
+  written near the bottom of the loop body, consumed again at the top
+  on the *next* dynamic iteration) that neither `relaxed_packer.py` nor
+  `hazards.py`'s latency/conflict checks model — both only reason about
+  a single static pass through the instruction text. The strict
+  packer's lower, fixed packing density has always left enough
+  incidental slack to keep that gap safe without anyone noticing it was
+  never actually checked; the relaxed scheduler's tighter packing (the
+  very thing that makes it faster) can shrink a loop body enough to
+  violate it. Left open — out of scope for the prototype's purpose
+  (measuring whether the production packer should change, which it is
+  not) rather than pursued to a fix.
+- **[CHANGE]** Full A/B results, strict (window=4) vs. relaxed
+  (window=8), real RTL cycle counts: `matmul2x2` 20→16 (-20%), `fir4`
+  22→17 (-23%), `dot_product` 16→15 (-6%), `sequential_sum` 19→18 (-5%),
+  `vector_add`/`memcpy`/`independent_alu`/`median` unchanged,
+  `vvadd_loop` 241→240 and `fir_loop` 900→899 (~0%, negligible),
+  `dot_loop`/`matmul_loop` fail as above. Straight-line kernels benefit
+  most, since the strict scheduler's "stop at the first blocker" rule
+  throws away real, available ILP a few instructions further down;
+  existing loop bodies are mostly too tightly chained for an 8-deep
+  lookahead to find much to reorder even when correct. **Decision:
+  production packer and RTL are unchanged — stays window=4, strict
+  oldest-first scheduling.** The relaxed scheduler and its benchmark
+  are kept as a documented, standalone experiment
+  (`packer/packer/relaxed_packer.py`,
+  `verif/cocotb/test_relaxed_packer_bench.py`), not integrated into the
+  production packer or the main benchmark suite. `SPEC.md`'s "Resolved"
+  section and `DESIGN_STATIC.md`'s open-questions note were updated to
+  record this outcome.

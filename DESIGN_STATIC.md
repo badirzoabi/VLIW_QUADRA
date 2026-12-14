@@ -84,9 +84,9 @@ This table is the single source of truth the RTL forwarding network and the pack
 
 **Possible later enhancement, not required this semester:** modulo scheduling / software pipelining, if time allows after the baseline pipeline and packer are working and verified — kept here only as a note, not a commitment.
 
-**Open implementation questions remaining:**
-- Exact priority/order the packer uses when more than 4 independent candidates are available in the lookahead window (e.g. oldest-first is simplest and is the working assumption, but not yet written down as a hard rule).
-- How far ahead in program order the packer is allowed to look when searching for independent instructions to fill a bundle — unbounded lookahead finds more ILP but costs compile-time complexity; a small fixed window is simpler and is the current leaning, exact size not yet fixed.
+**Open implementation questions — resolved in `SPEC.md`:** both items below were open when this file was written; `SPEC.md`'s "Resolved" section (Phase 1) closed them before Phase 2 implementation started, and that resolution is still the production behavior as of this writing:
+- **Candidate-selection priority:** strict oldest-in-program-order, hard rule — the packer never reaches past a dependent instruction to cherry-pick a later one out of turn.
+- **Lookahead window size:** fixed at **4 instructions ahead** (exactly one bundle's worth). `SPEC.md` flagged re-running the benchmark suite with a larger window (8, 16, unbounded-within-basic-block) as a Phase-1.5 follow-up experiment, *not* spec-blocking. That experiment was prototyped later (window=8, true out-of-order list scheduling, not just a bigger slice of the existing strict scanner — see `packer/packer/relaxed_packer.py` and `LOG.md`'s 2026-12-14 entry): it measured real cycle-count wins on straight-line kernels (up to 23% fewer cycles) but broke two of the four real-loop kernels outright, exposing an unmodeled loop-carried-dependency hazard across backward branches. **Decision: production packer stays at window=4, strict oldest-first scheduling (`packer/packer/packer.py`), unchanged.** The relaxed scheduler remains an unintegrated, documented prototype/experiment only.
 
 ## Final Decision
 
