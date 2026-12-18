@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QUADRA — Architecture Diagram</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; background:#ffffff; margin:0; padding:24px; }
+  h1 { font-size:1.3em; color:#11151c; }
+  .mermaid { text-align:center; }
+</style>
+</head>
+<body>
+<h1>QUADRA — corrected architecture diagram (2026-12-15)</h1>
+<pre class="mermaid">
+flowchart TD
+
+subgraph group_packer_tool["Packer scheduler"]
+  node_packer_scheduler["Production packer scheduler<br/>[packer.py]"]
+  node_relaxed_packer["Experimental OoO scheduler (prototype)<br/>[relaxed_packer.py]"]
+  node_instruction_ir["Instruction IR parser<br/>[instruction.py]"]
+  node_packer_isa["Packer ISA definitions<br/>[isa.py]"]
+  node_hazard_checker["Hazard checker<br/>[hazards.py]"]
+  node_bundle_encoder["Bundle encoder<br/>[bundle.py]"]
+end
+
+subgraph group_rtl_pipeline["QUADRA RTL pipeline"]
+  node_quadra_top["QUADRA top level<br/>[quadra_top.sv]"]
+  node_quadra_pkg["Pipeline package<br/>[quadra_pkg.sv]"]
+  node_fetch_stage["Fetch stage<br/>[quadra_if.sv]"]
+  node_decode_stage["Decode stage<br/>[quadra_id.sv]"]
+  node_execute_stage["Execute stage<br/>[quadra_ex.sv]"]
+  node_memory_stage["Memory stage<br/>[quadra_mem.sv]"]
+  node_writeback_stage["Writeback stage<br/>[quadra_wb.sv]"]
+  node_register_file[("Register file<br/>[quadra_regfile.sv]")]
+end
+
+subgraph group_verification["Verification and comparison"]
+  node_cocotb_harness["Cocotb harness<br/>[harness.py]"]
+  node_verif_isa["Verification ISA encoder<br/>[isa.py]"]
+  node_reference_model["Reference model<br/>[model.py]"]
+  node_top_adapter["Top adapter<br/>[quadra_top_adapter.sv]"]
+  node_mem_adapter["Memory adapter<br/>[quadra_mem_adapter.sv]"]
+  node_sva_checker["SVA protocol checker<br/>[quadra_sva.sv]"]
+  node_baseline_core["Baseline RISC-V core"]
+end
+
+node_programmer(("Programmer"))
+
+node_programmer -->|"provides assembly"| node_instruction_ir
+node_instruction_ir -->|"classifies via isa"| node_packer_isa
+node_packer_scheduler -->|"schedules instructions"| node_instruction_ir
+node_packer_scheduler -->|"checks conflicts"| node_hazard_checker
+node_packer_scheduler -->|"resolves PC-relative immediates (fits_signed)"| node_packer_isa
+node_packer_scheduler -->|"builds bundles"| node_bundle_encoder
+node_relaxed_packer -->|"reuses same hazard checks"| node_hazard_checker
+node_relaxed_packer -->|"reuses Instruction/make_nop"| node_instruction_ir
+node_relaxed_packer -.->|"imports PackerError, SLOTS_PER_BUNDLE"| node_packer_scheduler
+node_hazard_checker -->|"reads def/use regs"| node_instruction_ir
+node_hazard_checker -->|"uses op classes"| node_packer_isa
+node_bundle_encoder -->|"holds instruction slots"| node_instruction_ir
+node_bundle_encoder -->|"encode(): validates reg/imm ranges, emits words"| node_packer_isa
+node_bundle_encoder -.->|"supplies bundles"| node_fetch_stage
+
+node_quadra_top -.->|"instantiates"| node_fetch_stage
+node_quadra_top -.->|"instantiates"| node_decode_stage
+node_quadra_top -.->|"instantiates"| node_register_file
+node_quadra_top -.->|"instantiates"| node_execute_stage
+node_quadra_top -.->|"instantiates"| node_memory_stage
+node_quadra_top -.->|"instantiates"| node_writeback_stage
+node_quadra_top -.->|"uses package (all 7 modules, not just IF)"| node_quadra_pkg
+node_fetch_stage -->|"IF/ID pipeline register, owned by quadra_top"| node_decode_stage
+node_decode_stage -->|"ID/EX pipeline register, owned by quadra_top"| node_execute_stage
+node_execute_stage -->|"EX/MEM pipeline register, owned by quadra_top"| node_memory_stage
+node_memory_stage -->|"MEM/WB pipeline register, owned by quadra_top"| node_writeback_stage
+node_decode_stage -.->|"id_predicted_target: early redirect (backward Bxx + JAL)"| node_fetch_stage
+node_execute_stage -.->|"ex_redirect_target: baseline squash + mispredict recovery"| node_fetch_stage
+node_register_file -.->|"8 read ports"| node_decode_stage
+node_writeback_stage -.->|"4 write ports"| node_register_file
+node_writeback_stage -.->|"WB->D bypass"| node_decode_stage
+node_execute_stage -.->|"MEM->EX / WB->EX self-forwarding"| node_execute_stage
+
+node_cocotb_harness -->|"imports bundle builder"| node_verif_isa
+node_cocotb_harness -->|"drives DUT"| node_top_adapter
+node_reference_model -->|"imports encodings"| node_verif_isa
+node_reference_model -.->|"scores randomized runs"| node_cocotb_harness
+node_top_adapter -.->|"wires real IF/ID/EX/WB modules; reimplements load_word, bypassing quadra_mem.sv"| node_fetch_stage
+node_mem_adapter -->|"drives slot_e/slot_w directly, bypassing IF/ID/EX/WB"| node_memory_stage
+node_sva_checker -.->|"bind target: quadra_top -- BUG: that module has none of the referenced signals; the adapter does. Currently orphaned, never exercised"| node_quadra_top
+node_quadra_top -.->|"benchmarked against"| node_baseline_core
+
+click node_packer_scheduler "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/packer.py"
+click node_relaxed_packer "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/relaxed_packer.py"
+click node_instruction_ir "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/instruction.py"
+click node_packer_isa "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/isa.py"
+click node_hazard_checker "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/hazards.py"
+click node_bundle_encoder "https://github.com/badirzoabi/vliw_quadra/blob/main/packer/packer/bundle.py"
+click node_quadra_top "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_top.sv"
+click node_quadra_pkg "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_pkg.sv"
+click node_fetch_stage "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_if.sv"
+click node_decode_stage "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_id.sv"
+click node_execute_stage "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_ex.sv"
+click node_memory_stage "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_mem.sv"
+click node_writeback_stage "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_wb.sv"
+click node_register_file "https://github.com/badirzoabi/vliw_quadra/blob/main/rtl/quadra_regfile.sv"
+click node_cocotb_harness "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/cocotb/harness.py"
+click node_verif_isa "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/cocotb/isa.py"
+click node_reference_model "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/cocotb/model.py"
+click node_top_adapter "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/adapter/quadra_top_adapter.sv"
+click node_mem_adapter "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/adapter/quadra_mem_adapter.sv"
+click node_sva_checker "https://github.com/badirzoabi/vliw_quadra/blob/main/verif/sva/quadra_sva.sv"
+click node_baseline_core "https://github.com/badirzoabi/vliw_quadra/tree/main/baseline/riscv-simple-sv"
+
+classDef toneNeutral fill:#f8fafc,stroke:#334155,stroke-width:1.5px,color:#0f172a
+classDef toneBlue fill:#dbeafe,stroke:#2563eb,stroke-width:1.5px,color:#172554
+classDef toneAmber fill:#fef3c7,stroke:#d97706,stroke-width:1.5px,color:#78350f
+classDef toneMint fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d
+classDef toneRose fill:#ffe4e6,stroke:#e11d48,stroke-width:1.5px,color:#881337
+classDef toneIndigo fill:#e0e7ff,stroke:#4f46e5,stroke-width:1.5px,color:#312e81
+classDef toneTeal fill:#ccfbf1,stroke:#0f766e,stroke-width:1.5px,color:#134e4a
+class node_packer_scheduler,node_instruction_ir,node_packer_isa,node_hazard_checker,node_bundle_encoder toneBlue
+class node_relaxed_packer toneRose
+class node_quadra_top,node_quadra_pkg,node_fetch_stage,node_decode_stage,node_execute_stage,node_memory_stage,node_writeback_stage,node_register_file toneAmber
+class node_cocotb_harness,node_verif_isa,node_reference_model,node_top_adapter,node_mem_adapter,node_sva_checker,node_baseline_core toneMint
+class node_programmer toneIndigo
+</pre>
+<script>mermaid.initialize({ startOnLoad: true, securityLevel: "loose" });</script>
+</body>
+</html>

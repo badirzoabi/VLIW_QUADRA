@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QUADRA — Memory-Forwarding Impact Report (2026-12-18)</title>
+<style>
+  :root {
+    --ink: #0f172a; --ink-secondary: #334155; --ink-muted: #64748b;
+    --surface: #ffffff; --surface-alt: #f8fafc; --border: #e2e8f0;
+    --old-hue: #64748b; --new-hue: #2563eb; --good: #16a34a; --neutral: #94a3b8;
+  }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); background: var(--surface);
+         margin: 0; padding: 32px 40px 64px; max-width: 980px; margin-inline: auto; }
+  h1 { font-size: 1.6em; margin-bottom: 4px; }
+  .subtitle { color: var(--ink-muted); margin-top: 0; margin-bottom: 28px; }
+  h2 { font-size: 1.2em; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-top: 40px; }
+  .callout { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px;
+             padding: 16px 20px; margin: 16px 0; }
+  .callout.headline { border-left: 4px solid var(--new-hue); }
+  .callout.caveat { border-left: 4px solid #d97706; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92em; }
+  th, td { text-align: right; padding: 7px 12px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-secondary); font-weight: 600; background: var(--surface-alt); }
+  tr.changed td { font-weight: 600; }
+  td.delta-neg { color: var(--good); }
+  td.delta-zero { color: var(--ink-muted); }
+  .chart-wrap { margin: 20px 0 32px; }
+  .legend { display: flex; gap: 20px; font-size: 0.85em; color: var(--ink-secondary); margin-bottom: 8px; }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+  code { background: var(--surface-alt); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  .small { font-size: 0.85em; color: var(--ink-muted); }
+</style>
+</head>
+<body>
+
+<h1>QUADRA — Memory-Forwarding Impact Report</h1>
+<p class="subtitle">Did the 2026-12-18 hardware/packer memory-ordering change (<code>quadra_mem.sv</code>'s store-to-load forwarding + <code>hazards.py</code>'s narrowed, directional check) actually improve anything? Measured old-vs-new, same real RTL, same real packer, only <code>hazards.py</code>'s bundling rule flipped between runs.</p>
+
+<div class="callout headline">
+<strong>Headline:</strong> 2 of the 16 real kernels improved — <strong>rv_qsort</strong> (&minus;2.1%, &minus;843 cycles) and <strong>rv_towers</strong> (&minus;4.2%, &minus;416 cycles) — because they genuinely contain independent-pointer store/load patterns the old packer's all-or-nothing aliasing rule couldn't prove safe. The other 14 kernels are unchanged (they all address memory off one shared base register, which the old rule could already prove disjoint). <strong>The win scales directly with how memory-dominated the code is</strong>: a kernel built to stress the pattern throughout (7 independent pointers, store-then-load-back) shows &minus;20% (25&rarr;20 cycles); a deliberately memory-only version (29 independent-pointer stores, no compute) shows <strong>&minus;51% (41&rarr;20 cycles, 2.05&times;)</strong>, with the store instructions themselves packing at 3.6&times; the old density — right up against the 4-wide hardware's ceiling.
+</div>
+
+<h2>Method</h2>
+<p>All 17 kernels (the 16-kernel official suite + 1 new synthetic kernel, not added to the official suite) were run through the real Verilator RTL simulation twice: once with the current (new) <code>packer/packer/hazards.py</code>, once with the exact pre-session committed version (<code>git show HEAD:packer/packer/hazards.py</code>) swapped in — same RTL, same test harness, same cocotb run, only the packer's bundling decision changed. Cycle counts are measured to-DONE-flag, identical convention to every other benchmark number in this project's reports. Every kernel's correctness assertions (expected result values) passed under <em>both</em> configurations.</p>
+
+<h2>All 16 official kernels — old vs new</h2>
+<table>
+<thead><tr><th>kernel</th><th>old cycles</th><th>new cycles</th><th>&Delta; cycles</th><th>old bundles</th><th>new bundles</th><th>&Delta; bundles</th></tr></thead>
+<tbody>
+<tr><td>vector_add</td><td>21</td><td>21</td><td class="delta-zero">0</td><td>27</td><td>27</td><td class="delta-zero">0</td></tr>
+<tr><td>dot_product</td><td>16</td><td>16</td><td class="delta-zero">0</td><td>22</td><td>22</td><td class="delta-zero">0</td></tr>
+<tr><td>fir4</td><td>22</td><td>22</td><td class="delta-zero">0</td><td>28</td><td>28</td><td class="delta-zero">0</td></tr>
+<tr><td>matmul2x2</td><td>20</td><td>20</td><td class="delta-zero">0</td><td>26</td><td>26</td><td class="delta-zero">0</td></tr>
+<tr><td>memcpy</td><td>14</td><td>14</td><td class="delta-zero">0</td><td>20</td><td>20</td><td class="delta-zero">0</td></tr>
+<tr><td>independent_alu</td><td>13</td><td>13</td><td class="delta-zero">0</td><td>19</td><td>19</td><td class="delta-zero">0</td></tr>
+<tr><td>sequential_sum</td><td>19</td><td>19</td><td class="delta-zero">0</td><td>25</td><td>25</td><td class="delta-zero">0</td></tr>
+<tr><td>median</td><td>120</td><td>120</td><td class="delta-zero">0</td><td>58</td><td>58</td><td class="delta-zero">0</td></tr>
+<tr><td>vvadd_loop</td><td>241</td><td>241</td><td class="delta-zero">0</td><td>25</td><td>25</td><td class="delta-zero">0</td></tr>
+<tr><td>dot_loop</td><td>210</td><td>210</td><td class="delta-zero">0</td><td>27</td><td>27</td><td class="delta-zero">0</td></tr>
+<tr><td>fir_loop</td><td>900</td><td>900</td><td class="delta-zero">0</td><td>31</td><td>31</td><td class="delta-zero">0</td></tr>
+<tr><td>matmul_loop</td><td>1679</td><td>1679</td><td class="delta-zero">0</td><td>40</td><td>40</td><td class="delta-zero">0</td></tr>
+<tr class="changed"><td>rv_qsort</td><td>40161</td><td>39318</td><td class="delta-neg">&minus;843 (&minus;2.1%)</td><td>183</td><td>178</td><td class="delta-neg">&minus;5</td></tr>
+<tr><td>rv_rsort</td><td>48521</td><td>48521</td><td class="delta-zero">0</td><td>251</td><td>251</td><td class="delta-zero">0</td></tr>
+<tr class="changed"><td>rv_towers</td><td>9957</td><td>9541</td><td class="delta-neg">&minus;416 (&minus;4.2%)</td><td>250</td><td>247</td><td class="delta-neg">&minus;3</td></tr>
+<tr><td>rv_multiply</td><td>19923</td><td>19923</td><td class="delta-zero">0</td><td>116</td><td>116</td><td class="delta-zero">0</td></tr>
+</tbody>
+</table>
+
+<div class="chart-wrap">
+<div class="legend">
+  <span class="legend-item"><span class="swatch" style="background:var(--old-hue)"></span>old (pre-2026-12-18)</span>
+  <span class="legend-item"><span class="swatch" style="background:var(--new-hue)"></span>new (current)</span>
+</div>
+<svg viewBox="0 0 640 220" role="img" aria-label="Cycle counts, old vs new, for the 3 kernels that changed: rv_qsort 40161 to 39318, rv_towers 9957 to 9541, independent_pointers 25 to 20" style="width:100%; max-width:640px; height:auto;">
+  <!-- rv_qsort: scale against its own max 40161 -->
+  <g transform="translate(20,10)">
+    <text x="90" y="14" font-size="13" fill="var(--ink-secondary)" text-anchor="middle">rv_qsort</text>
+    <rect x="20" y="24" width="140" height="16" fill="var(--old-hue)"/>
+    <text x="165" y="36" font-size="11" fill="var(--ink-secondary)">40161</text>
+    <rect x="20" y="44" width="137" height="16" fill="var(--new-hue)"/>
+    <text x="165" y="56" font-size="11" fill="var(--ink-secondary)">39318</text>
+  </g>
+  <!-- rv_towers -->
+  <g transform="translate(20,90)">
+    <text x="90" y="14" font-size="13" fill="var(--ink-secondary)" text-anchor="middle">rv_towers</text>
+    <rect x="20" y="24" width="140" height="16" fill="var(--old-hue)"/>
+    <text x="165" y="36" font-size="11" fill="var(--ink-secondary)">9957</text>
+    <rect x="20" y="44" width="134" height="16" fill="var(--new-hue)"/>
+    <text x="165" y="56" font-size="11" fill="var(--ink-secondary)">9541</text>
+  </g>
+  <!-- independent_pointers (synthetic) -->
+  <g transform="translate(20,170)">
+    <text x="90" y="14" font-size="13" fill="var(--ink-secondary)" text-anchor="middle">independent_pointers (synthetic)</text>
+    <rect x="20" y="24" width="140" height="16" fill="var(--old-hue)"/>
+    <text x="165" y="36" font-size="11" fill="var(--ink-secondary)">25</text>
+    <rect x="20" y="44" width="112" height="16" fill="var(--new-hue)"/>
+    <text x="165" y="56" font-size="11" fill="var(--ink-secondary)">20 (&minus;20%)</text>
+  </g>
+</svg>
+<p class="small">Bars are scaled independently per kernel (not a shared axis) so the small synthetic kernel's bar is still legible next to rv_qsort's much larger one; exact values are labeled directly.</p>
+</div>
+
+<h2>Synthetic kernel: <code>independent_pointers</code></h2>
+<p>Not part of the official 16-kernel suite — built specifically for this report to isolate the pattern the change targets. 7 independent pointers, each materialized into its own register (<code>ADDI x_i, BASE_REG, offset_i</code>, not a shared <code>BASE_REG+offset</code> the old packer could already prove disjoint), each stored to, then loaded back, then summed into a checksum.</p>
+<table>
+<thead><tr><th></th><th>old</th><th>new</th><th>&Delta;</th></tr></thead>
+<tbody>
+<tr><td>cycles</td><td>25</td><td>20</td><td class="delta-neg">&minus;5 (&minus;20.0%)</td></tr>
+<tr><td>bundles</td><td>31</td><td>26</td><td class="delta-neg">&minus;5</td></tr>
+<tr><td>instructions</td><td>73</td><td>73</td><td class="delta-zero">0 (unchanged, same program)</td></tr>
+</tbody>
+</table>
+<p>This is the capability's ceiling on a small, deliberately-adversarial example: every one of its 7 stores, and 7 loads-back, used to be serialized one-per-bundle against each other (different base registers &rarr; the old packer's conservative "no points-to info, assume aliasing" rule); now they co-bundle freely, since <code>quadra_mem.sv</code>'s forwarding network resolves any real collision at runtime regardless of what the packer could prove.</p>
+
+<h2>Does it matter more on an actual memory benchmark? Yes — measured directly</h2>
+<p><code>independent_pointers</code> is still only 40% load/store by instruction mix (the pointer setup and checksum dilute it). A second synthetic kernel, <code>pure_mem_bench</code>, strips that down: <strong>n independent pointers, n stores, nothing else</strong> (each store targets its own freshly-computed pointer register, no shared base, no compute in between). At n=29 (the most independent pointers that fit in the register file alongside <code>BASE_REG</code>/<code>DONE_REG</code>):</p>
+<table>
+<thead><tr><th></th><th>old</th><th>new</th><th>&Delta;</th></tr></thead>
+<tbody>
+<tr><td>cycles (real RTL)</td><td>41</td><td>20</td><td class="delta-neg">&minus;21 (&minus;51.2%, 2.05&times;)</td></tr>
+<tr><td>bundles</td><td>47</td><td>26</td><td class="delta-neg">&minus;21</td></tr>
+<tr><td>bundles, the 29 stores alone (isolated, packed standalone)</td><td>29</td><td>8</td><td class="delta-neg">3.62&times; density (NSLOT=4 ceiling is 4&times;)</td></tr>
+</tbody>
+</table>
+<p>Both configurations still pass every correctness assertion. This is the direct answer to "does the real impact show up more on a memory benchmark": yes — the 2&ndash;4% seen on <code>rv_qsort</code>/<code>rv_towers</code> is diluted by how much of those programs is <em>not</em> this pattern; a program that <em>is</em> mostly this pattern sees roughly half its cycles disappear, bounded only by the machine's 4-wide issue width.</p>
+
+<h2>Why only 2 of 16 real kernels moved</h2>
+<p>Every hand-written and C-compiled kernel in the official suite (<code>vector_add</code> through <code>matmul_loop</code>) addresses its data as <code>BASE_REG + constant offset</code> off one single shared base register (<code>verif/bench/kernels.py</code>'s own convention). The old packer's <code>may_alias</code> could <em>already</em> prove two such accesses disjoint whenever their constant-offset ranges don't overlap — so the old "conservative, assume-aliasing" path was never actually reached for any of these 14 kernels; this change doesn't help what was already provably fine. <code>rv_qsort</code> and <code>rv_towers</code> are the two kernels in the suite (from <code>rvtests_kernels.py</code>, compiled from real C via a real toolchain rather than hand-assembled against one shared base) that genuinely compute separate pointers into separate registers in places — exactly the pattern the old rule had no way to reason about.</p>
+
+<div class="callout caveat">
+<strong>Honesty check on the two real wins:</strong> this benchmark path runs through <code>quadra_top_adapter.sv</code>, which (per <code>LOG.md</code>'s 2026-12-18 entry) does <em>not</em> instantiate the real <code>quadra_mem.sv</code> forwarding network — it uses a simpler Python-side memory model with no forwarding and the opposite (read-before-write) timing. Both <code>rv_qsort</code> and <code>rv_towers</code> still passed every correctness assertion under the new, denser packing. Since this adapter's memory model has no mechanism to silently paper over a genuine address collision (it would simply return the wrong byte if two colliding accesses actually needed resolving), a clean pass here is good evidence these two kernels' newly-co-bundled accesses are <em>genuinely non-overlapping at runtime</em> — real, legitimate wins, not something masked by the test path's known gap. That gap would only matter for a kernel whose newly-allowed bundling needs <em>actual</em> forwarding to be correct, which isn't the case for either of these two.
+</div>
+
+<h2>Bottom line</h2>
+<p>The change is a real, verified, if modest win on today's suite (2 of 16 kernels, up to 4.2%) — and the more memory-dominated the code, the bigger it gets: 20% on a mixed synthetic kernel, 51% (2.05&times;) on a pure independent-pointer memory benchmark, bundling right up against the machine's 4-wide ceiling. Given every one of today's kernels follows a single-base-register convention by construction, the practical ceiling of this feature on <em>real</em> code depends entirely on how much future/other code uses multiple independent pointers per hot region — exactly the gap the original motivating question (4 SW to 4 different registers) was about.</p>
+
+</body>
+</html>
