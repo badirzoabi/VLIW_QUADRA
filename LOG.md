@@ -621,3 +621,165 @@ both gets a short entry here plus the full writeup there.
   production packer or the main benchmark suite. `SPEC.md`'s "Resolved"
   section and `DESIGN_STATIC.md`'s open-questions note were updated to
   record this outcome.
+- **[CHANGE]** Acted on 4 of the lower-risk items from an external
+  code-review suggestion list (relayed by the user's collaborator; the
+  higher-effort item from that same list, cycle-by-cycle branch-flush
+  tests, was deliberately left as a separate, not-yet-started task):
+  - **Packer immediate/register validation** (`packer/packer/isa.py`
+    `encode()`): previously only `BRANCH`/`JAL` immediates were
+    range-checked before encoding; every other field (I-type ALU/LOAD/
+    STORE/`JALR` 12-bit signed immediates, `SLLI`/`SRLI`/`SRAI`'s 5-bit
+    shift amount, `LUI`/`AUIPC`'s 20-bit field, and every `rd`/`rs1`/
+    `rs2` register number) was silently truncated/wrapped by `_u()`
+    instead of raising. Added explicit range checks for all of them.
+    First attempt used `fits_signed(imm, 20)` for `LUI`/`AUIPC`, which
+    is wrong — that field is unsigned (it fills bits [31:12] directly,
+    no sign-extension at this level) — caught immediately by running
+    the full 16-kernel RTL benchmark suite afterward (`LUI immediate
+    524288 out of 20-bit range`, a real, legitimately-large `BASE_HI20`
+    value); fixed with a new `fits_unsigned()` helper. Re-ran `pytest`
+    (58 passed) and the full benchmark suite (16/16 passed, cycle
+    counts unchanged) after the fix.
+  - **`JALR` alignment contract** (`SPEC.md` Section 1 + Section 7
+    invariant 4): documented explicitly that bundle-target alignment is
+    packer-*provable* for `JAL`/`Bxx` (symbolic labels, resolved at pack
+    time) but is a *runtime* contract on whoever produced the `rs1`
+    value for `JALR` — the packer cannot see or verify a register value
+    statically. Pure documentation, no code change.
+  - **BUG-005** (new entry in `BUGS.md`): `SPEC.md`'s Section 4 table
+    described `ALU1`, for a conditional branch, as computing a subtract
+    that `branch_status` is "decoded from" -- but the as-built
+    `quadra_ex.sv` resolves `branch_taken` via separate, dedicated
+    `eq`/`lt_s`/`lt_u` comparators instead, never consuming `ALU1`'s
+    result. Functionally harmless (already-correct, already-tested
+    behavior) but genuinely dead logic and a real spec/RTL mismatch.
+    Fixed by setting `ALU1` idle for this case (matching how
+    `ALU0`/`ALU2`/`ALU3` are already idle elsewhere in a lone-branch
+    bundle) and updating `SPEC.md`'s table to describe the actual
+    mechanism. Verified no behavior change: re-ran `test_ex.py` (5/5),
+    `test_branch_flush.py` (6/6), `test_edge_cases.py` (5/5), and the
+    full benchmark suite (16/16) against the fixed RTL.
+  - **Bundle-constant unification**: the bundle width (16 bytes = 4
+    slots &times; 4 bytes) was hardcoded independently in 4 places in
+    the RTL (`32'd16` literals in `quadra_if.sv` and 3&times; in
+    `quadra_ex.sv`) and 3 places in the packer (`bundle.py`'s
+    `base_address`, `instruction.py`'s `final_address`, and a second,
+    independent `SLOTS_PER_BUNDLE = 4` in `packer.py`). Added a single
+    source of truth on each side -- `BUNDLE_BYTES` in `quadra_pkg.sv`
+    (RTL), `SLOTS_PER_BUNDLE`/`BUNDLE_BYTES` in `isa.py` (Python,
+    re-exported from `packer.py` so `relaxed_packer.py`'s existing
+    import keeps working unchanged) -- and pointed every other site at
+    it instead of repeating the literal.
+
+## 2026-12-18
+
+- **[CHANGE]** Moved intra-bundle memory-ordering resolution partly into
+  hardware, closing a real packer limitation: with the old all-or-nothing
+  `may_alias` contract, 4 independent stores through 4 different base
+  registers (the common "4 unrelated pointers" case) could never co-bundle
+  at all, since the packer has no points-to analysis to prove the
+  addresses disjoint. Motivated by a direct discussion of whether
+  `quadra_mem.sv` could resolve this itself instead of asking the packer
+  to prove more than it ever could.
+  - **`rtl/quadra_mem.sv`**: added `resolve_byte()`, a byte-range-aware
+    store-to-load forwarding network -- for each load, scans only
+    *older*-slot (lower slot index, i.e. earlier in program order)
+    same-bundle stores, and forwards the nearest (highest-index) one whose
+    byte range overlaps, merging at the byte level so partial sub-word
+    overlap (e.g. an `SW` then an overlapping `SB`) resolves correctly,
+    not just exact-address matches. `load_word_fwd()` replaces the old
+    `load_word()`, calling `resolve_byte()` for each of up to 4 bytes.
+    Multi-store WAW to overlapping bytes was *already* resolved correctly
+    by construction (the store-commit loop's per-byte non-blocking
+    assignments mean the highest-slot-index store always wins) -- that was
+    an accidental "don't care" before; it's now a documented, tested
+    guarantee.
+  - **Verified, then corrected, a wrong assumption (WAR):** initially
+    assumed a load at a *lower* slot than a same-address store would
+    "just work" (no new hardware needed) because the store's write is
+    synchronous and the load's read is combinational. A directed cocotb
+    test (`test_load_then_store_...`) proved this wrong: `mem[]` is a
+    plain array with a synchronous write and combinational read of the
+    *same* storage -- a write-first/write-through memory. By the time any
+    reader's result is latched at the end of the cycle, every same-cycle
+    store has already taken effect for every reader, regardless of slot
+    order. Making the load-before-store case correct (old data visible to
+    an *earlier*-slot load) would need real old-data-capture/staging
+    hardware, not just comparators -- out of scope for the benefit it
+    buys, given the packer can trivially still prevent exactly this one
+    ordering with a purely syntactic, position-aware check.
+  - **Adopted contract** (discussed and confirmed before implementing):
+    hardware fully resolves store-then-store and store-then-load,
+    regardless of address, byte-range-overlap-aware; the packer keeps
+    exactly one narrow, directional rule -- a store candidate may not join
+    a bundle that already has an earlier-slot load to a possibly-
+    overlapping address. Every other same-bundle memory pairing no longer
+    needs any address reasoning at all.
+  - **`packer/packer/hazards.py`**: `has_bundle_conflict` now only invokes
+    `may_alias` for `(candidate.is_store, other.is_load)` pairs where
+    `other` is already placed (hence at a lower slot index); `may_alias`
+    itself is untouched (same conservative same-base-register-disjoint-
+    range-or-not math as before -- what changed is when it's consulted,
+    not how it computes). Updated `packer.py`'s and `hazards.py`'s module
+    docstrings to match.
+  - **Docs**: `SPEC.md` Section 5's memory-collision paragraph, Section 7
+    invariant 6, and the "Resolved" entry for the original Open Question 2
+    all rewritten to describe the new hardware/packer split.
+    `rtl/quadra_mem.sv` and `verif/adapter/quadra_mem_adapter.sv` header
+    comments rewritten to state the real (write-first) WAR behavior
+    accurately instead of the earlier wrong assumption. `README.md`'s
+    "no dynamic hazard detection" claim softened to describe the new
+    forwarding network.
+  - **Tests added**: `verif/cocotb/test_mem_adapter.py` gained 5 new
+    directed tests against the real `quadra_mem.sv` (via
+    `quadra_mem_adapter.sv`) -- store-then-load forwarding, the "nearest
+    preceding store wins, not just any earlier one" sharp case
+    (`S@0,L@1,S@2,L@3`, same address), two-stores-same-address WAW
+    priority, partial-byte-overlap merge forwarding, and a regression-
+    pinning test documenting the real (write-through, not stale) load-
+    before-store behavior. `packer/tests/test_hazards.py` gained a new
+    `TestBundleConflictMemoryOrdering` class (9 cases) directly exercising
+    `has_bundle_conflict`'s new directional rule. `packer/tests/
+    test_properties.py`'s old symmetric `test_no_within_bundle_memory_alias`
+    hypothesis property was replaced with a directional version plus a
+    new property test asserting `has_bundle_conflict` only ever returns
+    True for memory reasons in the one (store, earlier load) case.
+    `packer/tests/test_packer_edge_cases.py`'s
+    `test_aliasing_stores_kept_out_of_same_bundle` (asserting the OLD
+    behavior) was flipped into `test_aliasing_stores_now_co_bundle`
+    (asserting they now DO co-bundle -- the actual motivating capability),
+    plus a new `test_load_before_aliasing_store_kept_out_of_same_bundle`
+    confirming the one remaining restriction still holds end-to-end
+    through the real `pack()` function.
+  - **Verification**: packer `pytest` 69/69 (was 58/58 before this
+    session's additions). `test_mem_adapter.py` (real `quadra_mem.sv`)
+    9/9. Full 16-kernel RTL benchmark suite (`test_quadra_benchmarks` via
+    `quadra_top_adapter`) re-run end-to-end: 16/16 pass, every cycle count
+    identical to the prior known-good values (e.g. `rv_multiply
+    cycles=19923`, unchanged) -- confirming none of today's real kernels
+    actually produce a bundle that needs the new forwarding (their
+    pointers already happen to be same-base-register-provable or never
+    co-scheduled), so this is a real capability unlock for future/other
+    code, not an observed behavior change in the current suite.
+  - **[KNOWN GAP, not fixed this session]**: `quadra_top_adapter.sv` (used
+    by the full benchmark suite) does not instantiate the real
+    `quadra_mem.sv` at all -- it reimplements `load_word` against
+    externally-driven `dmem_rdata_*` ports, fed by `harness.py`'s Python
+    BFM (`_dmem_port_driver`/`_write_capture`). Inspection shows that BFM
+    models memory as read-before-write (each port's same-cycle read
+    samples `self.dmem` before `_write_capture`'s same-edge updates land,
+    since cocotb schedules the dmem-port-driver coroutines before the
+    write-capture coroutine), word-granularity only (no sub-word SB/SH
+    byte masking) -- the *opposite* timing of `quadra_mem.sv`'s real
+    write-through behavior, and no forwarding logic of any kind. This
+    didn't matter before (the packer never produced an aliasing bundle to
+    exercise it) and doesn't matter for any of today's 16 kernels (just
+    confirmed above), but it means the benchmark/adapter path cannot
+    currently give a trustworthy result for any future kernel whose
+    packing *does* rely on the new forwarding -- only
+    `quadra_mem_adapter.sv` (unit-level, real `quadra_mem.sv`) can. Closing
+    this would mean either wiring the real `quadra_mem.sv` into
+    `quadra_top_adapter.sv` (mirroring how `quadra_mem_adapter.sv` already
+    does it) or reworking `harness.py`'s dmem driver timing/granularity --
+    flagged here rather than silently left for a future session to
+    rediscover.

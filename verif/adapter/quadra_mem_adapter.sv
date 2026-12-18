@@ -19,14 +19,22 @@
 // exactly the fields slot_ex_t carries into the real MEM stage in the full
 // pipeline (rtl/quadra_pkg.sv).
 //
-// Timing note (matches the real module's own always_comb/always_ff split):
-// loads are read COMBINATIONALLY from whatever is already in mem[] at the
-// time the inputs are presented -- a store presented in the same cycle as a
-// load to the same address has NOT yet committed (stores are always_ff,
-// landing at the next posedge), so that load reads the pre-store value.
-// This is intentional and matches how the surrounding pipeline latches
-// already serialize store-then-load access in rtl/quadra_top.sv -- it is
-// not a hazard this adapter needs to hide.
+// Timing note (matches the real module's own always_comb/always_ff split,
+// updated for the store-to-load forwarding network added 2026-12-18 --
+// see quadra_mem.sv's header and LOG.md): a load whose address overlaps
+// an *earlier-slot* same-bundle store now sees that store's data via
+// resolve_byte()'s forwarding mux (byte-range aware, handles partial
+// overlap), rather than stale mem[] content. A load at a *lower* slot
+// index than a colliding store does NOT read the pre-bundle value --
+// mem[] is write-first/write-through (a plain array, synchronous write,
+// combinational read), so by the time anything latches the load's
+// result this cycle, the later store has already taken effect for every
+// reader, not just ones at a higher slot index. This one ordering (a
+// load before a possibly-aliasing store) is therefore still the packer's
+// job to prevent -- see has_bundle_conflict() in packer/packer/hazards.py.
+// This adapter changes nothing itself -- it is a thin pass-through to
+// the real quadra_mem.sv, so all of the above is exercised by simply
+// driving the ports below.
 // =============================================================================
 
 import quadra_pkg::*;

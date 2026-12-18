@@ -2,7 +2,7 @@
 checks in isolation (SPEC.md Section 7 invariants 1 and 6)."""
 
 from packer.instruction import Instruction
-from packer.hazards import has_register_conflict, may_alias, violates_latency
+from packer.hazards import has_bundle_conflict, has_register_conflict, may_alias, violates_latency
 
 
 def alu(rd, rs1, rs2):
@@ -74,6 +74,10 @@ class TestRegisterConflict:
 
 
 class TestMemoryAliasing:
+    """Pure overlap-detection math (may_alias itself hasn't changed --
+    what changed is WHEN has_bundle_conflict consults it; see
+    TestBundleConflictMemoryOrdering below)."""
+
     def test_two_loads_same_address_never_alias(self):
         assert not may_alias(lw(1, 2, 0), lw(3, 2, 0))
 
@@ -107,6 +111,61 @@ class TestMemoryAliasing:
         # SB at offset 4 occupies [4,5); LW at offset 0 occupies [0,4) -> disjoint
         sb2 = Instruction("SB", rs1=2, rs2=1, imm=4)
         assert not may_alias(sb2, lw(3, 2, 0))
+
+
+class TestBundleConflictMemoryOrdering:
+    """has_bundle_conflict's directional memory-ordering rule (SPEC.md
+    Section 7 invariant 6, updated 2026-12-18): hardware
+    (rtl/quadra_mem.sv) now resolves store-then-store (WAW) and
+    store-then-load (RAW) regardless of address; the packer only still
+    has to block a STORE candidate from joining a bundle that already has
+    an EARLIER-slot LOAD to a possibly-overlapping address (WAR -- the one
+    ordering this write-first memory model can't give correct results
+    for). `already_in_bundle` is slot-ordered oldest-first, same as
+    packer.py's `chosen`."""
+
+    def test_store_after_store_same_address_now_allowed(self):
+        # Previously blocked (two stores, overlapping, no provable
+        # disjointness) -- now fine, hardware resolves WAW regardless.
+        assert not has_bundle_conflict(sw(1, 2, 0), [sw(3, 2, 0)])
+
+    def test_store_after_store_different_base_registers_now_allowed(self):
+        # The original motivating case: 4 independent pointers. Hardware
+        # resolves WAW/RAW regardless of what the packer can prove, so
+        # store-store no longer needs any address reasoning at all.
+        assert not has_bundle_conflict(sw(1, 2, 0), [sw(3, 4, 0)])
+
+    def test_load_after_store_same_address_now_allowed(self):
+        # Store then load, same address -- hardware forwards (RAW), so
+        # this is safe regardless of provability.
+        assert not has_bundle_conflict(lw(1, 2, 0), [sw(3, 2, 0)])
+
+    def test_load_after_store_different_base_registers_now_allowed(self):
+        assert not has_bundle_conflict(lw(1, 2, 0), [sw(3, 4, 0)])
+
+    def test_load_after_load_always_allowed(self):
+        assert not has_bundle_conflict(lw(1, 2, 0), [lw(3, 2, 0)])
+
+    def test_store_after_earlier_load_overlapping_still_blocked(self):
+        # The one direction hardware can't resolve: a store joining a
+        # bundle that already has an earlier-slot load to the same (or
+        # overlapping) address -- that load would need the pre-bundle
+        # value, which this write-first memory can't give it.
+        assert has_bundle_conflict(sw(1, 2, 0), [lw(3, 2, 0)])
+
+    def test_store_after_earlier_load_disjoint_allowed(self):
+        assert not has_bundle_conflict(sw(1, 2, 8), [lw(3, 2, 0)])
+
+    def test_store_after_earlier_load_unprovable_different_base_still_blocked(self):
+        # No points-to info -> conservatively assume aliasing, same as
+        # before, but now ONLY for this one direction.
+        assert has_bundle_conflict(sw(1, 2, 0), [lw(3, 4, 0)])
+
+    def test_store_blocked_by_any_earlier_overlapping_load_among_several(self):
+        # A store candidate is checked against every already-placed
+        # instruction, not just the nearest one -- an overlapping load
+        # anywhere earlier in the bundle still blocks it.
+        assert has_bundle_conflict(sw(1, 2, 0), [alu(9, 10, 11), lw(3, 2, 0)])
 
 
 class TestLatency:

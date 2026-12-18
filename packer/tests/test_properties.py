@@ -9,7 +9,7 @@ from hypothesis import given, settings, HealthCheck
 from hypothesis import strategies as st
 
 from packer import Instruction, assemble, pack, resolve_addresses_and_immediates
-from packer.hazards import has_register_conflict, may_alias, min_gap_for_producer
+from packer.hazards import has_bundle_conflict, has_register_conflict, may_alias, min_gap_for_producer
 
 REGS = list(range(1, 16))  # avoid x0; keep the register pool small so hazards are common
 BASE_REGS = list(range(1, 6))  # small base-register pool so aliasing is common too
@@ -79,15 +79,37 @@ def test_no_within_bundle_register_hazard(instrs):
 
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
 @given(instrs=straight_line_program())
-def test_no_within_bundle_memory_alias(instrs):
+def test_no_load_before_possibly_aliasing_later_store(instrs):
+    # SPEC.md Section 7 invariant 6, updated 2026-12-18: hardware
+    # (rtl/quadra_mem.sv's store-to-load forwarding + per-byte WAW
+    # priority) now resolves store-then-store and store-then-load
+    # regardless of address -- the ONE ordering it can't give correct
+    # results for is an earlier-slot load against a later-slot store to a
+    # possibly-overlapping address (this memory model is write-first, so
+    # the load would need the pre-bundle value, which isn't preserved).
+    # That's the only thing the packer still has to prevent.
     bundles = pack([Instruction(**vars(i)) for i in instrs])
     for b, real in all_scheduled_pairs_per_bundle(bundles):
-        mem_ops = [s for s in real if s.is_mem]
-        for i in range(len(mem_ops)):
-            for j in range(i + 1, len(mem_ops)):
-                assert not may_alias(mem_ops[i], mem_ops[j]), (
-                    f"bundle {b.index} co-bundles possibly-aliasing "
-                    f"{mem_ops[i]} and {mem_ops[j]}")
+        for i in range(len(real)):
+            for j in range(i + 1, len(real)):
+                if real[i].is_load and real[j].is_store:
+                    assert not may_alias(real[i], real[j]), (
+                        f"bundle {b.index} schedules load {real[i]} (slot {i}) "
+                        f"before possibly-aliasing store {real[j]} (slot {j})")
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(a=mem_instr(0), b=mem_instr(1))
+def test_memory_ordering_never_blocks_except_store_after_earlier_load(a, b):
+    # Direct property on has_bundle_conflict itself: with no register
+    # conflict, the only way it can return True for a memory-class pair is
+    # candidate=store, other=load, and they may alias.
+    if has_register_conflict(a, b):
+        return
+    blocked = has_bundle_conflict(a, [b])
+    expected = a.is_store and b.is_load and may_alias(a, b)
+    assert blocked == expected, (
+        f"has_bundle_conflict({a}, [{b}]) = {blocked}, expected {expected}")
 
 
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])

@@ -30,14 +30,14 @@ There are 4 ALUs total — not 4 ALUs plus separate address adders; a MEM-class 
 
 The pipeline is a straightforward 5-stage **IF · ID · EX · MEM · WB**, with `MEM→EX` / `WB→EX` forwarding and a `WB→D` same-cycle register-file bypass. A small ID-stage predictor adder gives backward (loop-closing) conditional branches a 1-cycle-early redirect on the common case, falling back to the same 2-bundle squash as everything else on the rare misprediction — see `SPEC.md` §8 for the full protocol.
 
-The hardware does **no** dynamic hazard detection and **no** dynamic scheduling. It trusts that whatever the packer placed in a bundle is safe to execute simultaneously — see `SPEC.md` §7 for the complete list of invariants the packer alone is responsible for upholding.
+The hardware does **no** dynamic scheduling, and almost no dynamic hazard detection — it trusts the packer for everything except one case: `quadra_mem.sv` has a real byte-range-aware store-to-load forwarding network plus per-byte store-priority logic, so same-bundle store/store and store/load memory hazards are resolved at runtime regardless of address (2026-12-18). The packer is still responsible for every other invariant, plus the one memory ordering hardware can't give correct results for (a load scheduled before a possibly-aliasing store) — see `SPEC.md` §7 for the complete list.
 
 ## The packer/scheduler
 
 The packer ([`packer/`](packer/), Python) is a standalone tool that:
 
 - Parses sequential RV32I instructions.
-- Builds a dependency graph (RAW / WAR / WAW on registers, plus conservative memory-address non-aliasing).
+- Builds a dependency graph (RAW / WAR / WAW on registers, plus one conservative memory-address check: a store may not join a bundle that already has an earlier-slot load to a possibly-aliasing address — the one hazard hardware can't resolve itself).
 - Greedily schedules instructions into 4-wide bundles, strictly oldest-in-program-order first, with a 4-instruction lookahead window — respecting per-resource limits and cross-bundle latency (1 bundle for ALU/MUL/BRANCH, 2 for LOAD).
 - Forces every branch/jump alone into slot 0 of its own bundle.
 - Fills any slot it can't use with a NOP, and recomputes all PC-relative immediates against final, post-packing addresses.

@@ -1,7 +1,26 @@
 """
 Dependency / resource-hazard checks, implementing SPEC.md Section 7's
 packer-trusted invariants #1 (within-bundle independence), #3
-(cross-bundle latency) and #6 (memory non-aliasing).
+(cross-bundle latency) and #6 (memory ordering).
+
+Invariant #6 update (LOG.md 2026-12-14/18): rtl/quadra_mem.sv now has a
+byte-range-aware store-to-load forwarding network plus per-byte WAW
+priority, so the packer no longer has to prove two memory-class slots in
+a bundle can't alias in order to co-bundle them -- hardware resolves
+store-then-store (WAW) and store-then-load (RAW) correctly regardless of
+address, including partial sub-word overlap. The ONE ordering hardware
+cannot resolve is a load at a *lower* slot index than a store to a
+possibly-overlapping address (WAR): quadra_mem.sv's backing array is
+write-first/write-through (synchronous write, combinational read of the
+same storage), so by the end of the cycle every reader sees that store's
+new data regardless of slot order -- there is no "older slot, sees old
+data" behavior without real additional staging hardware this project does
+not build. So has_bundle_conflict below keeps exactly one directional,
+purely-syntactic memory check: a candidate STORE may not join a bundle
+that already has an EARLIER-slot LOAD to a possibly-overlapping address.
+Every other same-bundle memory pairing (store-store, store-then-load,
+load-load) is unconditionally allowed on the memory-ordering front now
+(register conflicts, checked separately, still apply as always).
 
 Design note on invariant #1 (RAW/WAR/WAW): all 4 slots of a bundle share
 one ID-stage register read and one WB-stage register write (SPEC.md
@@ -59,21 +78,23 @@ def _mem_range(instr: Instruction) -> Optional[Tuple[int, int]]:
 
 
 def may_alias(a: Instruction, b: Instruction) -> bool:
-    """Conservative memory-aliasing check (SPEC.md Section 5 / invariant 6).
+    """Conservative memory-range-overlap check: True if `a` and `b` might
+    address overlapping bytes and the packer can't prove otherwise.
 
-    Only applies when at least one of the pair is a STORE -- Section 5 is
-    explicit that the forbidden case is "two ... ports addressing the same
-    location ... one or more being a write". Two loads to a provably- or
-    possibly-aliasing address are *not* a hazard (redundant reads are
-    harmless), so they are always allowed to co-bundle.
+    Pure overlap detection, independent of load/store role or ordering --
+    has_bundle_conflict below is what decides *when* this matters (only
+    for a candidate store against an already-placed earlier-slot load;
+    SPEC.md Section 7 invariant 6, see this module's docstring). Two loads
+    are never flagged here either way (redundant reads are harmless), but
+    the caller never asks about a load/load pair in the first place.
 
-    When a write is involved: the only case the packer can *prove*
-    disjoint without real alias analysis is "same base register, disjoint
-    constant-offset byte ranges" (the offsets are relative to the exact
-    same runtime value, so the ranges either overlap or they provably
-    don't). Any other combination -- different base registers, or an
-    unanalyzable offset -- is conservatively treated as aliasing, per
-    Section 5's "pointers it can't statically disambiguate" wording.
+    The only case this function can *prove* disjoint without real alias
+    analysis is "same base register, disjoint constant-offset byte ranges"
+    (the offsets are relative to the exact same runtime value, so the
+    ranges either overlap or they provably don't). Any other combination
+    -- different base registers, or an unanalyzable offset -- is
+    conservatively treated as aliasing, per SPEC.md Section 5's "pointers
+    it can't statically disambiguate" wording.
     """
     if not (a.is_mem and b.is_mem):
         return False
@@ -102,12 +123,26 @@ def may_alias(a: Instruction, b: Instruction) -> bool:
 
 def has_bundle_conflict(candidate: Instruction, already_in_bundle) -> bool:
     """True if `candidate` cannot join a bundle alongside every
-    instruction currently in `already_in_bundle` (register hazard or
-    unprovable memory aliasing)."""
+    instruction currently in `already_in_bundle` (register hazard, or the
+    one still-packer-owned memory-ordering case below).
+
+    `already_in_bundle` must be in slot order (oldest/lowest-slot first --
+    true of `chosen` in packer.py and relaxed_packer.py, both of which
+    build it by appending accepted candidates in scan order). That lets
+    this function treat "earlier in the list" as "earlier in program
+    order", which is what the directional memory check needs.
+    """
     for other in already_in_bundle:
         if has_register_conflict(candidate, other):
             return True
-        if candidate.is_mem and other.is_mem and may_alias(candidate, other):
+        # Memory ordering (SPEC.md Section 7 invariant 6, see module
+        # docstring): hardware now resolves store-then-store (WAW) and
+        # store-then-load (RAW) regardless of address, so only one
+        # direction is still unsafe -- a STORE candidate joining a bundle
+        # that already has an EARLIER-slot LOAD to a possibly-overlapping
+        # address. That load would need to observe the pre-bundle value,
+        # which this write-first memory model cannot give it.
+        if candidate.is_store and other.is_load and may_alias(candidate, other):
             return True
     return False
 

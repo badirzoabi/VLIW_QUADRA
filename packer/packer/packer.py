@@ -18,8 +18,12 @@ Algorithm (SPEC.md-faithful greedy list scheduling):
       bundle N+1's first candidate).
     - An ALU/MEM-class candidate joins the bundle being built iff: the
       bundle isn't already full (<=4 slots), it has no RAW/WAR/WAW
-      conflict and no unprovable memory alias against anything already
-      placed in this bundle (hazards.has_bundle_conflict), the
+      register conflict against anything already placed in this bundle,
+      and -- if it's a store -- no unprovable memory-address overlap
+      against an earlier-slot load already placed (hazards.
+      has_bundle_conflict; SPEC.md Section 7 invariant 6 -- hardware now
+      resolves every other same-bundle memory ordering, store-then-store
+      and store-then-load, regardless of address), the
       cross-bundle latency constraint holds against the most recent
       writer of each register it reads (hazards.violates_latency), and
       -- if it is a branch/jump *target* -- it would land in slot 0 (a
@@ -56,10 +60,9 @@ from . import isa
 from .bundle import Bundle
 from .hazards import has_bundle_conflict, violates_latency
 from .instruction import Instruction, make_nop
-from .isa import OpClass
+from .isa import OpClass, SLOTS_PER_BUNDLE  # re-exported: isa.py is the single source of truth
 
 LOOKAHEAD_WINDOW = 4  # SPEC.md "Resolved" section: fixed at 4, not unbounded.
-SLOTS_PER_BUNDLE = 4
 
 
 class PackerError(Exception):

@@ -297,20 +297,41 @@ def test_duplicate_label_raises():
 
 
 # ---------------------------------------------------------------------------
-# Invariant 6: memory non-aliasing (integration level, see test_hazards.py
-# for the unit-level alias predicate tests)
+# Invariant 6: memory ordering (integration level, see test_hazards.py for
+# the unit-level predicate tests). Updated 2026-12-18: rtl/quadra_mem.sv
+# now resolves store-then-store (WAW) and store-then-load (RAW) in
+# hardware regardless of address, so the packer no longer needs to prove
+# non-aliasing for those -- only a load-before-a-possibly-aliasing-store
+# ordering (WAR) is still blocked, since this write-first memory model
+# can't give that load the pre-bundle value it would need.
 # ---------------------------------------------------------------------------
 
-def test_aliasing_stores_kept_out_of_same_bundle():
+def test_aliasing_stores_now_co_bundle():
+    # The original motivating case this change exists for: two stores to
+    # the same (or possibly-aliasing) address are no longer kept apart --
+    # rtl/quadra_mem.sv resolves the WAW regardless, so the packer only
+    # needs the ordinary register-dependency check here.
     bundles, _ = pack_asm("""
         SW x1, 0(x2)
         SW x3, 0(x2)
         ADD x4, x5, x6
         ADD x7, x8, x9
     """)
+    assert len(bundles) == 1
+    assert mnems(bundles[0])[:4] == ["SW", "SW", "ADD", "ADD"]
+
+
+def test_load_before_aliasing_store_kept_out_of_same_bundle():
+    bundles, _ = pack_asm("""
+        LW x1, 0(x2)
+        SW x3, 0(x2)
+        ADD x4, x5, x6
+        ADD x7, x8, x9
+    """)
     for b in bundles:
-        stores = [s for s in b.slots if s.mnemonic == "SW"]
-        assert len(stores) <= 1
+        mnems_in_bundle = [s.mnemonic for s in b.slots if not s.is_nop]
+        if "LW" in mnems_in_bundle:
+            assert "SW" not in mnems_in_bundle
 
 
 def test_disjoint_stores_do_co_bundle():

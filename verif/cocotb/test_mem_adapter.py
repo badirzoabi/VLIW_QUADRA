@@ -14,11 +14,23 @@ combinational load read -- directly.
 Timing contract exercised here (matches rtl/quadra_mem.sv exactly): stores
 are synchronous (always_ff @(posedge clk)) and only become visible to a
 load on a LATER cycle; loads are combinational within their own cycle.
-Same-cycle store+load to the *same* address (i.e. within one bundle) is
-explicitly don't-care per SPEC.md section 5/7 invariant 6 (the packer
-guarantees no intra-bundle memory aliasing) and is deliberately not tested
-here -- only the realistic, in-scope "store commits, a later cycle's load
-sees it" ordering is.
+
+Same-cycle store+load to the *same* (or overlapping) address, i.e. within
+one bundle, is partly -- not entirely -- resolved in hardware now (LOG.md
+2026-12-18): quadra_mem.sv has a byte-range-aware store-to-load forwarding
+network, so this file also directly exercises that network -- a load
+forwards from the nearest *older* same-bundle store that overlaps its
+address (program order = slot index, Section 1), including partial
+sub-word overlap; two same-bundle stores to overlapping bytes resolve WAW
+via the highest slot index, already free (NBA last-write-wins). What is
+NOT hardware-resolved: a load at a *lower* slot index than a colliding
+store does not see the pre-bundle value -- mem[] is write-first/write-
+through (synchronous write, combinational read of the same storage), so
+every reader sees this cycle's stores regardless of slot order. The packer
+still has to prevent exactly that one ordering (a load scheduled before a
+possibly-aliasing store); see the directional has_bundle_conflict check in
+packer/packer/hazards.py -- it no longer blocks any other same-bundle
+memory pairing.
 """
 
 import cocotb
@@ -188,3 +200,97 @@ async def test_alu_passthrough_slot_not_touched_by_mem(dut):
             f"port {i}: passthrough control fields mismatch: {out[i]}"
         )
         assert data == 0xCAFE0000 + i, f"port {i}: ALU result not passed through: {hex(data)}"
+
+
+@cocotb.test()
+async def test_store_then_load_same_bundle_forwards(dut):
+    """SW in slot0, LW in slot1, SAME cycle, same address -- the load must
+    see the store's data this cycle via forwarding, not whatever was
+    already in mem[] -- the new store-to-load forwarding network
+    (quadra_mem.sv's resolve_byte(), LOG.md 2026-12-18)."""
+    await _setup(dut)
+    addr = 0x600
+    _drive_slot(dut, 0, is_store=1, result=addr, store_data=0xDEADBEEF, funct3=FUNCT3_SW)
+    _drive_slot(dut, 1, is_load=1, result=addr, funct3=FUNCT3_LW)
+    out = await _tick_and_sample(dut)
+    assert out[1][3] == 0xDEADBEEF, f"load did not see same-bundle forwarded store: {hex(out[1][3])}"
+
+
+@cocotb.test()
+async def test_load_then_store_same_bundle_is_write_through_not_stale(dut):
+    """LW in slot0, SW in slot1, SAME cycle, same address -- this ordering
+    is NOT hardware-correct and the packer must never schedule it (see
+    quadra_mem.sv's header and packer/packer/hazards.py's directional
+    has_bundle_conflict check). This test pins down *why*: mem[] is a
+    plain write-first/write-through array (synchronous write,
+    combinational read of the same storage), so the load actually
+    observes the SAME cycle's later-slot store's new data, not the
+    pre-bundle value a naive "older slot = sees old data" assumption
+    would expect. This is intentionally documented, regression-pinning
+    behavior -- not a guarantee anything may rely on."""
+    await _setup(dut)
+    addr = 0x610
+    _drive_slot(dut, 0, is_store=1, result=addr, store_data=0x11111111, funct3=FUNCT3_SW)
+    await _tick_and_sample(dut)
+
+    _drive_slot(dut, 0, is_load=1, result=addr, funct3=FUNCT3_LW)
+    _drive_slot(dut, 1, is_store=1, result=addr, store_data=0x22222222, funct3=FUNCT3_SW)
+    out = await _tick_and_sample(dut)
+    assert out[0][3] == 0x22222222, (
+        f"documents write-through behavior: slot0's load sees slot1's SAME-cycle "
+        f"store, got {hex(out[0][3])} -- if this ever changes, hazards.py's "
+        f"directional check may need revisiting"
+    )
+
+
+@cocotb.test()
+async def test_two_stores_same_address_last_slot_wins(dut):
+    """Two SW to the same address in one bundle: the higher-slot-index
+    (later in program order) store's value is what commits -- already
+    free via NBA last-write-wins, now a documented, tested guarantee."""
+    await _setup(dut)
+    addr = 0x620
+    _drive_slot(dut, 0, is_store=1, result=addr, store_data=0x11111111, funct3=FUNCT3_SW)
+    _drive_slot(dut, 2, is_store=1, result=addr, store_data=0x33333333, funct3=FUNCT3_SW)
+    await _tick_and_sample(dut)
+
+    _drive_slot(dut, 0, is_load=1, result=addr, funct3=FUNCT3_LW)
+    out = await _tick_and_sample(dut)
+    assert out[0][3] == 0x33333333, f"higher-slot store should win WAW, got {hex(out[0][3])}"
+
+
+@cocotb.test()
+async def test_nearest_preceding_store_wins_not_just_any(dut):
+    """S@0, L@1, S@2, L@3, all the same address, same bundle: slot3's load
+    must forward from slot2 (the *nearest* preceding store), not slot0 --
+    the sharpest case distinguishing a real priority network from a naive
+    "any earlier matching store forwards" rule."""
+    await _setup(dut)
+    addr = 0x630
+    _drive_slot(dut, 0, is_store=1, result=addr, store_data=0xAAAAAAAA, funct3=FUNCT3_SW)
+    _drive_slot(dut, 1, is_load=1, result=addr, funct3=FUNCT3_LW)
+    _drive_slot(dut, 2, is_store=1, result=addr, store_data=0xBBBBBBBB, funct3=FUNCT3_SW)
+    _drive_slot(dut, 3, is_load=1, result=addr, funct3=FUNCT3_LW)
+    out = await _tick_and_sample(dut)
+    assert out[1][3] == 0xAAAAAAAA, f"slot1 should forward from slot0: {hex(out[1][3])}"
+    assert out[3][3] == 0xBBBBBBBB, (
+        f"slot3 should forward from the NEAREST store (slot2), not slot0: {hex(out[3][3])}"
+    )
+
+
+@cocotb.test()
+async def test_partial_overlap_byte_merge_forwarding(dut):
+    """SW (word) in slot0, then SB (one overlapping byte) in slot1, then
+    LW in slot2 reading the whole word -- all in ONE bundle: the load must
+    see a correct per-byte merge (slot1's byte where they overlap,
+    slot0's bytes everywhere else), not just an all-or-nothing forward.
+    This is the general byte-range-overlap case the exact-address-only
+    design would have missed."""
+    await _setup(dut)
+    addr = 0x640
+    _drive_slot(dut, 0, is_store=1, result=addr, store_data=0xAABBCCDD, funct3=FUNCT3_SW)
+    _drive_slot(dut, 1, is_store=1, result=addr + 2, store_data=0xFF, funct3=FUNCT3_SB)
+    _drive_slot(dut, 2, is_load=1, result=addr, funct3=FUNCT3_LW)
+    out = await _tick_and_sample(dut)
+    # byte(addr+0)=DD, byte(addr+1)=CC, byte(addr+2)=FF (slot1 overrides), byte(addr+3)=AA
+    assert out[2][3] == 0xAAFFCCDD, f"partial-overlap byte merge wrong: {hex(out[2][3])}"
