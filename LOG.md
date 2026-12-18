@@ -895,3 +895,26 @@ both gets a short entry here plus the full writeup there.
     cycles, 0 regressions** -- an exact match to the measured dynamic
     RAS-hit count, confirming every predicted return saved exactly 1
     bundle and none were wrong.
+
+- **[CHANGE]** Refreshed `reports/benchmark_report.html` with a full fresh
+  re-measurement, both cores, all 16 kernels -- not a patch of only the
+  numbers today's RAS changed. Its old table predated three RTL changes
+  (memory-ordering relaxation, BUG-005, the RAS) and a harness change (a
+  register-dump postamble added to `kernels.py`/`c_kernels.py`'s kernels
+  after the report's original run, inflating their `instructions`/`bundles`
+  counts without touching `cycles` -- confirmed by diffing a fresh run
+  against the old table on `vector_add`, an RAS-unaffected kernel with 0
+  calls: cycles matched exactly, instructions/bundles did not).
+  Re-ran the baseline core too (rebuilt Verilator testbench, all 16
+  kernels): **byte-for-byte identical to the original run on every
+  kernel** -- it was never touched, confirming only QUADRA's own numbers
+  needed refreshing. 9 kernels changed cycles (the same 9 the RAS predicts
+  returns for); `rv_qsort`/`rv_towers` also dropped in bundle count
+  (memory-ordering relaxation packing their recursive traffic denser --
+  `rv_rsort`/`rv_multiply` didn't benefit from this, bundle count
+  unchanged for those two). Best speedup unchanged (`matmul2x2`, 3.75x);
+  worst moved 1.94x -> 1.96x (`median`, still worst, still by a wide
+  margin). Re-ran the DUT-vs-DUT register/memory diff too: all 16 kernels
+  still show identical final architectural state on both cores, with the
+  same 9 expected `ra`-only divergences as before -- confirms the RAS
+  changes execution speed, not architectural correctness.
