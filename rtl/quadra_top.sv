@@ -102,6 +102,12 @@ module quadra_top #(
   slot_dec_t    slot_d_c [NSLOT];
   bundle_ctrl_t bundle_ctrl_c;
 
+  logic            ras_peek_valid;
+  logic [XLEN-1:0] ras_peek_target;
+  logic            ras_push_valid;
+  logic [XLEN-1:0] ras_push_addr;
+  logic            ras_pop_valid;
+
   quadra_id u_id (
     .bundle_pc            (ifid_pc_q),
     .words                (ifid_words_q),
@@ -113,7 +119,19 @@ module quadra_top #(
     .slot_d               (slot_d_c),
     .bundle_ctrl          (bundle_ctrl_c),
     .id_predict_valid     (id_predict_valid),
-    .id_predicted_target  (id_predicted_target)
+    .id_predicted_target  (id_predicted_target),
+    .ras_peek_valid       (ras_peek_valid),
+    .ras_peek_target      (ras_peek_target)
+  );
+
+  quadra_ras u_ras (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .peek_valid   (ras_peek_valid),
+    .peek_target  (ras_peek_target),
+    .push_valid   (ras_push_valid),
+    .push_addr    (ras_push_addr),
+    .pop_valid    (ras_pop_valid)
   );
 
   quadra_regfile u_rf (
@@ -167,7 +185,10 @@ module quadra_top #(
     .ex_squash_ifid       (ex_squash_ifid),
     .ex_squash_idex       (ex_squash_idex),
     .ex_redirect_valid    (ex_redirect_valid),
-    .ex_redirect_target   (ex_redirect_target)
+    .ex_redirect_target   (ex_redirect_target),
+    .ras_push_valid       (ras_push_valid),
+    .ras_push_addr        (ras_push_addr),
+    .ras_pop_valid        (ras_pop_valid)
   );
 
   // ===================================================================

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QUADRA — Return-Address-Stack (RAS) Study (2026-12-19)</title>
+<style>
+  :root {
+    --ink: #0f172a; --ink-secondary: #334155; --ink-muted: #64748b;
+    --surface: #ffffff; --surface-alt: #f8fafc; --border: #e2e8f0;
+    --b2-hue: #2563eb; --good: #16a34a; --bad: #dc2626;
+  }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); background: var(--surface);
+         margin: 0; padding: 32px 40px 64px; max-width: 1000px; margin-inline: auto; }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  .subtitle { color: var(--ink-muted); margin-top: 0; margin-bottom: 28px; }
+  h2 { font-size: 1.15em; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-top: 38px; }
+  .callout { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px;
+             padding: 16px 20px; margin: 16px 0; }
+  .callout.headline { border-left: 4px solid var(--good); }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.9em; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-secondary); font-weight: 600; background: var(--surface-alt); }
+  td.good { color: var(--good); font-weight: 600; }
+  td.bad { color: var(--bad); font-weight: 600; }
+  td.flat { color: var(--ink-muted); }
+  code { background: var(--surface-alt); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  p.small { color: var(--ink-muted); font-size: 0.88em; }
+</style>
+</head>
+<body>
+
+<h1>QUADRA — Return-Address-Stack (RAS) Study</h1>
+<p class="subtitle">Follow-on to the forward-branch predictor work (<code>reports/forward_branch_predictor_study.html</code>), which was reverted as a net regression. This one wasn't — measured, built, and kept.</p>
+
+<div class="callout headline">
+<strong>Headline:</strong> a 16-entry return-address stack, predicting only the RISC-V <code>ret</code> shape (<code>JALR x0, 0(ra)</code>), measured <strong>100% precision, 0 mispredicts, 0 underflows across all 588 dynamic returns</strong> in the full 16-kernel suite. Built in RTL, verified against the real RTL cycle counts: <strong>&minus;588 cycles total, 0 regressions on any kernel</strong> — <code>rv_towers</code> alone drops 475 cycles (&minus;5.0%). The real-RTL delta matches the ISA-level prediction exactly, kernel by kernel.
+</div>
+
+<h2>Why this, after the forward-branch predictor failed</h2>
+<p>The forward-branch predictor (2-bit saturating counter, any bit-width, any threshold) was a net loss on this suite because of an asymmetry specific to this architecture: a forward branch's "never predict" default is already free (0 cost) whenever it resolves not-taken — the common case — so a <em>wrong</em> "taken" guess costs the full 2-bundle squash where doing nothing would have cost 0, while a <em>right</em> one only saves 1 bundle. Net benefit needs &gt;=67% precision, not the &gt;50% accuracy a saturating counter was measured against; no real forward-branch site in this suite reliably cleared that bar.</p>
+<p>A function return doesn't have that problem. It isn't a coinflip on direction — it's a near-certainty on <em>address</em>: a return almost always goes back to exactly where its matching call came from. That's a fundamentally different, much easier signal, and it clears the 67% precision bar by a wide margin (measured: 100%, not 67%).</p>
+
+<h2>Method</h2>
+<p>Same discipline as every other predictor decision in this project: measure before building. Extended the existing ISA-level functional simulator (already used for the forward-branch study) to simulate a RAS — push the return address on <code>jal ra,..</code>, pop-and-compare on <code>jalr x0,0(ra)</code> — against the real dynamic instruction trace of all 16 kernels, with zero RTL written yet.</p>
+<table>
+<thead><tr><th>kernel</th><th>dynamic JALR</th><th>RAS hits</th><th>precision</th></tr></thead>
+<tbody>
+<tr><td>rv_towers</td><td>475</td><td>475</td><td class="good">100.0%</td></tr>
+<tr><td>rv_multiply</td><td>102</td><td>102</td><td class="good">100.0%</td></tr>
+<tr><td>rv_qsort</td><td>3</td><td>3</td><td class="good">100.0%</td></tr>
+<tr><td>rv_rsort</td><td>3</td><td>3</td><td class="good">100.0%</td></tr>
+<tr><td>median, vvadd_loop, dot_loop, fir_loop, matmul_loop</td><td>1 each</td><td>1 each</td><td class="good">100.0%</td></tr>
+<tr><td>7 kernels with no function calls</td><td>0</td><td>&mdash;</td><td class="flat">n/a</td></tr>
+<tr><td><strong>TOTAL</strong></td><td><strong>588</strong></td><td><strong>588</strong></td><td class="good"><strong>100.0%</strong></td></tr>
+</tbody>
+</table>
+<p>Also measured the maximum real call-stack depth needed for full coverage — 11 (<code>rv_towers</code>' 7-disc Towers-of-Hanoi recursion), everything else &le;3 — which sized the RAS at 16 entries, comfortable margin, 128 bits of state total.</p>
+
+<h2>Design</h2>
+<p><strong>What's new:</strong> <code>rtl/quadra_ras.sv</code> — a 16-entry LIFO with a combinational peek port (for the early ID-stage redirect) and synchronous push/pop ports. Overflow is handled by a saturating counter: pushes beyond the 16th frame don't overwrite anything, and peek is simply invalid while the counter is nonzero — deeper recursion just stops getting the speedup until it unwinds back into range. Never predicts incorrectly, only sometimes misses the opportunity.</p>
+<p><strong>Why <code>rd=x0, rs1=ra, imm=0</code> is decode-safe where general <code>JALR</code> isn't:</strong> <code>SPEC.md</code> already documented why a general <code>JALR</code> can't get an ID-stage early redirect — its target needs <code>rs1</code>'s <em>value</em>, which isn't reliably forwarded that early (the packer's own latency rules permit a 1-bundle-behind consumer, which at ID only has the <code>WB&rarr;D</code> bypass, not <code>MEM&rarr;EX</code>). The RAS sidesteps this entirely: the <code>ret</code>-shape check only looks at register <em>numbers</em> (decode-only, zero value dependency), and the prediction comes from the RAS's own already-resolved state, not from reading <code>ra</code> at all. The real, fully-forwarded <code>rs1</code> value is still used — one stage later, in EX — purely to <em>verify</em> the guess, exactly mirroring how backward-branch prediction already works.</p>
+<p><strong>Squash-safety — why push/pop commit in EX, not ID:</strong> a bundle fully, validly decoded in ID is not guaranteed to be on the correct path. <code>ex_squash_idex</code> can still discard it one stage later if the bundle immediately behind it in EX turns out to be an unpredicted-taken forward branch. By the time a bundle reaches EX, it has survived every squash gate this design has — so EX is the only point where a persistent state mutation (a push or a pop) is safe. The ID-stage peek carries none of that risk, since it's a pure read.</p>
+<p><strong>Target mismatch is a genuinely new case.</strong> The existing <code>predicted_mispredict</code>/<code>baseline_redirect</code> pair only ever compares <em>direction</em> (taken vs. not) — trivially always 1 for any <code>JALR</code>, so it can't express "taken as expected, but to the wrong address." A RAS-redirected return needs its own explicit address compare against the real computed target, to correctly recover if the RAS's guess is ever wrong (e.g. a program that mutates <code>ra</code> between call and return — tested directly, see below).</p>
+<p class="small">One bug caught before any simulation ran: the first draft pushed <code>PC+4</code> as the return address. The real architectural value <code>ra</code> holds is <code>PC+BUNDLE_BYTES</code> (<code>PC+16</code>) — BUG-001's existing correction, since a call is always a lone-branch bundle with slots 1&ndash;3 NOP-padded. Caught by re-deriving the push value from <code>quadra_ex.sv</code>'s own existing return-address computation before running anything; would otherwise have made every single prediction wrong by a constant offset.</p>
+
+<h2>Verification</h2>
+<p>Two new cocotb tests (<code>verif/cocotb/test_branch_flush.py</code>): <code>test_ras_call_return_1_bundle_squash</code> (a correctly-predicted return costs exactly 1 bundle, not baseline's 2 — verified via if-addr trace that the baseline's second fetch never happens, same technique as the existing <code>test_jal_1_bundle_squash</code>) and <code>test_ras_mispredict_recovery</code> (a deliberately pathological program that overwrites <code>ra</code> between call and return, confirming the wrongly-predicted address is fetched-but-never-executed and the real corrected target is what actually runs). All 8 branch-flush tests and the full existing regression suite (16 tests total) pass unchanged — first-execution/non-call behavior is untouched by construction.</p>
+
+<h2>Results: real RTL, before vs. after</h2>
+<table>
+<thead><tr><th>kernel</th><th>cycles before</th><th>cycles after</th><th>&Delta;</th></tr></thead>
+<tbody>
+<tr><td>rv_towers</td><td>9,541</td><td>9,066</td><td class="good">&minus;475 (&minus;5.0%)</td></tr>
+<tr><td>rv_multiply</td><td>19,923</td><td>19,821</td><td class="good">&minus;102</td></tr>
+<tr><td>rv_qsort</td><td>39,318</td><td>39,315</td><td class="good">&minus;3</td></tr>
+<tr><td>rv_rsort</td><td>48,521</td><td>48,518</td><td class="good">&minus;3</td></tr>
+<tr><td>median, vvadd_loop, dot_loop, fir_loop, matmul_loop</td><td colspan="2">each &minus;1</td><td class="good">&minus;5 combined</td></tr>
+<tr><td>7 kernels with no function calls</td><td colspan="2">unchanged</td><td class="flat">0</td></tr>
+<tr><td><strong>TOTAL</strong></td><td colspan="2"></td><td class="good"><strong>&minus;588 cycles, 0 regressions</strong></td></tr>
+</tbody>
+</table>
+<p>The real RTL delta is an exact, cycle-for-cycle match to the measured dynamic RAS-hit count (588) — every single correctly-predicted return saved exactly the expected 1 bundle, and not one prediction was wrong, on real hardware, across the whole suite.</p>
+
+<h2>Bottom line</h2>
+<p>Where the forward-branch predictor needed a precision this hardware's cost structure couldn't find on real branches, a return address is a signal that clears that bar easily — and the RTL cost is small (one 128-bit LIFO, no new forwarding paths, reuses the existing early-redirect mux). Kept in the tree, documented in <code>SPEC.md</code> Section 8 and <code>LOG.md</code>'s 2026-12-19 entry.</p>
+
+</body>
+</html>

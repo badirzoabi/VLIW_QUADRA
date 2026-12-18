@@ -102,9 +102,18 @@ package quadra_pkg;
     logic is_jal;
     logic is_jalr;
     logic was_predicted;  // slot0 was decoded in ID as a predicted
-                           // backward conditional branch, or a JAL (both
-                           // get the ID-stage early redirect, Section 8 +
-                           // its adopted JAL extension)
+                           // backward conditional branch, a JAL, or a
+                           // RAS-predicted return (all three get the
+                           // ID-stage early redirect, Section 8 + its
+                           // adopted JAL/RAS extensions)
+    logic is_call;             // slot0 is `JAL ra, target` -- push on confirm (EX)
+    logic ras_redirected;      // slot0 is a ret-shaped JALR AND the RAS had a
+                                // valid entry, so its peek drove this cycle's
+                                // ID-stage redirect -- pop on confirm (EX)
+    logic [XLEN-1:0] ras_predicted_target; // the peeked value used above,
+                                            // carried to EX for the target
+                                            // compare (meaningful only when
+                                            // ras_redirected is set)
   } bundle_ctrl_t;
 
   // Per-slot EX-stage result, latched EX/MEM -> MEM (Section 4/5).

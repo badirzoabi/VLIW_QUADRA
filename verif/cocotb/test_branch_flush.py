@@ -279,3 +279,100 @@ async def test_jalr_always_2_bundle_squash(dut):
         f"JALR return address wrong (BUG-001 regression?): got "
         f"{h.get_dmem_word(POISON_ADDR + 0x150):#x}, expected {JALR_PC+16:#x}"
     )
+
+
+@cocotb.test()
+async def test_ras_call_return_1_bundle_squash(dut):
+    """Section 8 RAS extension (quadra_ras.sv): a `JALR x0, 0(ra)` --
+    the `ret` shape -- gets the same ID-stage early redirect as a
+    predicted backward branch or JAL, but predicted from the RAS's own
+    pushed state (quadra_ex.sv pushes CALL_PC+BUNDLE_BYTES on `JAL ra,..`),
+    not by reading ra's value. When the RAS's prediction is right (the
+    common case -- this project measured 100% precision, 0 mispredicts,
+    across all 16 real kernels), the return costs a 1-bundle squash, not
+    the 2-bundle baseline: verified the same two ways as test_jal_1_bundle_squash
+    -- CALLEE+0x20 (what the OLD 2-bundle baseline would still have
+    fetched) must never be fetched at all; CALLEE+0x10 (the squashed
+    sequential fall-through inside the callee) must be fetched but never
+    executed; the real return target must execute correctly."""
+    h = await _setup(dut)
+    CALL_PC = PROG_START
+    CALLEE = PROG_START + 0x100
+    RETURN_TARGET = CALL_PC + 0x10  # == CALL_PC + BUNDLE_BYTES (the real ra value, BUG-001)
+    NEVER_FETCHED = CALLEE + 0x20   # under the old 2-bundle baseline this would still
+                                     # be fetched (then squashed); under the RAS's
+                                     # 1-bundle redirect it must never be fetched.
+    h.set_dmem_word(POISON_ADDR + 0x160, SENTINEL)  # landing marker: SENTINEL -> 0 proves execution
+    prog = _base_setup()
+    prog.update({
+        CALL_PC:            isa.branch_alone_bundle(isa.jal(1, CALLEE - CALL_PC)),
+        RETURN_TARGET:       isa.bundle(result_store(0, 0x160)),  # x0 is always 0: real landing, post-return
+        CALLEE:              isa.branch_alone_bundle(isa.jalr(0, 1, 0)),  # ret
+        CALLEE + 0x10:        poison_bundle(),  # squashed fall-through inside the callee
+        NEVER_FETCHED:        poison_bundle(),
+    })
+    _load(h, prog)
+
+    # Window kept short deliberately: this program never halts, so with no
+    # intervening call the PC free-runs sequentially from RETURN_TARGET
+    # through blank (NOP) memory and would eventually re-fetch CALLEE's own
+    # address by plain sequential fall-through (at which point `ret`-shaped
+    # decode fires again, correctly falls back to the ordinary baseline
+    # since the RAS is empty by then, and legitimately fetches its own
+    # 2-bundle baseline window) -- a real, separate, already-correct case,
+    # not what this test is checking. 14 cycles is ample to observe the one
+    # real call+return this test constructs and nothing past it.
+    trace = []
+    for _ in range(14):
+        await h.step(1)
+        trace.append(await h.sample_if_addr())
+
+    assert NEVER_FETCHED not in trace, (
+        f"CALLEE+0x20 ({hex(NEVER_FETCHED)}) was fetched -- the return's squash depth "
+        f"regressed to the old 2-bundle baseline. Trace: {[hex(a) for a in trace]}"
+    )
+    assert RETURN_TARGET in trace, f"return target never fetched. Trace: {[hex(a) for a in trace]}"
+    assert h.get_dmem_word(POISON_ADDR) == SENTINEL, "return's 1-bundle squash failed (poison executed)"
+    assert h.get_dmem_word(POISON_ADDR + 0x160) == 0, (
+        "did not land back at the real return target after the RAS-predicted return"
+    )
+
+
+@cocotb.test()
+async def test_ras_mispredict_recovery(dut):
+    """RAS misprediction recovery: the callee overwrites `ra` (a
+    deliberately pathological but architecturally legal program -- the
+    RAS has no way to know this happens) before executing `ret`, so the
+    RAS's peeked target (the ORIGINAL return address it pushed) no
+    longer matches the real, fully-forwarded target (ra+0, now
+    different). This is the one misprediction mode the existing
+    predicted_mispredict/baseline_redirect pair can't express (both only
+    ever compare taken-vs-not-taken, trivially always 1 for JALR) --
+    quadra_ex.sv's ras_target_mismatch does an explicit address compare
+    instead. Correctness, not performance, is what matters here: the
+    wrongly-predicted address must be fetched-but-never-executed, and
+    the real (corrected) target must be the one that actually runs."""
+    h = await _setup(dut)
+    CALL_PC = PROG_START
+    CALLEE = PROG_START + 0x100
+    WRONG_TARGET = CALL_PC + 0x10        # the RAS's stale guess: CALL_PC + BUNDLE_BYTES
+    REAL_TARGET = WRONG_TARGET + 0x50    # where `ra` actually points after being corrupted
+    h.set_dmem_word(POISON_ADDR + 0x170, SENTINEL)  # landing marker: SENTINEL -> 0 proves execution
+    prog = _base_setup()
+    prog.update({
+        CALL_PC:         isa.branch_alone_bundle(isa.jal(1, CALLEE - CALL_PC)),
+        WRONG_TARGET:     poison_bundle(),  # RAS's wrong guess -- fetched, must never execute
+        CALLEE:           isa.bundle(isa.addi(1, 1, 0x50)),  # corrupt ra: real target now +0x50
+        CALLEE + 0x10:     isa.branch_alone_bundle(isa.jalr(0, 1, 0)),  # ret, to the corrupted ra
+        REAL_TARGET:       isa.bundle(result_store(0, 0x170)),  # x0 is always 0
+    })
+    _load(h, prog)
+
+    await h.step(30)
+
+    assert h.get_dmem_word(POISON_ADDR) == SENTINEL, (
+        "RAS's wrong guess executed instead of being squashed"
+    )
+    assert h.get_dmem_word(POISON_ADDR + 0x170) == 0, (
+        "mispredict recovery failed: never reached the real (corrected) target"
+    )

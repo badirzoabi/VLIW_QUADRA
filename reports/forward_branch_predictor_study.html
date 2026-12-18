@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QUADRA — Forward-Branch Predictor Study: Static Refinement vs. Dynamic (2026-12-18)</title>
+<style>
+  :root {
+    --ink: #0f172a; --ink-secondary: #334155; --ink-muted: #64748b;
+    --surface: #ffffff; --surface-alt: #f8fafc; --border: #e2e8f0;
+    --a-hue: #64748b; --b1-hue: #d97706; --b2-hue: #2563eb; --good: #16a34a; --bad: #dc2626;
+  }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); background: var(--surface);
+         margin: 0; padding: 32px 40px 64px; max-width: 1000px; margin-inline: auto; }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  .subtitle { color: var(--ink-muted); margin-top: 0; margin-bottom: 28px; }
+  h2 { font-size: 1.15em; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-top: 38px; }
+  .callout { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px;
+             padding: 16px 20px; margin: 16px 0; }
+  .callout.headline { border-left: 4px solid var(--b2-hue); }
+  .callout.caveat { border-left: 4px solid #d97706; }
+  .callout.update { border-left: 4px solid #dc2626; background: #fef2f2; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.9em; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-secondary); font-weight: 600; background: var(--surface-alt); }
+  td.good { color: var(--good); font-weight: 600; }
+  td.bad { color: var(--bad); font-weight: 600; }
+  td.flat { color: var(--ink-muted); }
+  code { background: var(--surface-alt); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  .small { font-size: 0.85em; color: var(--ink-muted); }
+  .legend { display: flex; gap: 20px; font-size: 0.85em; color: var(--ink-secondary); margin: 8px 0; }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+</style>
+</head>
+<body>
+
+<h1>QUADRA — Forward Conditional-Branch Predictor Study</h1>
+<p class="subtitle">Measured first, as this project has for every prior architecture call (lookahead window, memory ordering). Question: can we beat the current default ("forward branch = not taken, no redirect") with (A) a better static heuristic, or (B) a real per-PC dynamic predictor?</p>
+
+<div class="callout update">
+<strong>Update (post-implementation, see bottom of this report):</strong> the 2-bit table below was actually built in RTL (<code>quadra_predictor.sv</code>, wired into ID/EX/top), measured against real cycle counts, and found to be a <strong>net regression (+98 cycles across the suite)</strong> — then reverted. The accuracy analysis below is still correct and still the right first step, but accuracy alone was the wrong metric for this architecture: forward-branch misprediction costs are <em>asymmetric</em> (a wrong "taken" guess costs 2 bundles where doing nothing costs 0; a right one only saves 1), which this report's original recommendation missed. See "Post-implementation addendum" at the end for the full story — read it before taking this report's <code>Recommendation</code> section below at face value.
+</div>
+
+<div class="callout headline">
+<strong>Headline (accuracy-only view, see addendum for the corrected cost view):</strong> On today's 16-kernel suite, <strong>Option A has no room left</strong> — "always not-taken" is already the best possible static rule (90.0% accuracy), and we found a direct counterexample proving no refinement can beat it (two sites, identical mnemonic and displacement, opposite behavior). <strong>Option B (dynamic, per-PC) only helps by +1.1 points in aggregate</strong> — because the suite's dynamic branch count is dominated by kernels (`rv_qsort`, `rv_rsort`, `rv_multiply`) where static is already >82% accurate. But per-kernel, the picture is sharp: on control-flow-heavy code (`rv_towers`, `median`), a dynamic predictor wins big — <strong>+27 to +31 accuracy points</strong>. A naive 1-bit predictor can actually be <em>worse</em> than doing nothing; a 2-bit saturating counter never is, and <strong>going past 4 bits buys exactly nothing</strong> — 4, 5, 6, and 8-bit counters all measure identically (91.73%) on this suite.
+</div>
+
+<h2>Method</h2>
+<p>Built a small ISA-level (not RTL) functional interpreter over the exact same, already-packed <code>Instruction</code> objects every kernel assembles to — single-issue, sequential execution reproduces every dynamic branch outcome exactly, since bundling only changes instruction <em>overlap</em>, never architectural outcome. Ran all 16 official kernels to their own DONE flag (same stopping convention as the real benchmark suite); cross-checked every kernel's expected result values along the way — all 16 matched, zero correctness issues in the simulator itself.</p>
+
+<h2>Aggregate numbers</h2>
+<table>
+<tbody>
+<tr><td>Total dynamic branches executed (fwd + bwd)</td><td colspan="2">18,486</td></tr>
+<tr><td>Forward conditional branches</td><td>6,167 dynamic</td><td>619 taken (10.0%), 39 static sites</td></tr>
+<tr><td>Backward conditional branches</td><td>12,319 dynamic</td><td>9,444 taken (76.7%), 28 static sites</td></tr>
+</tbody>
+</table>
+<p class="small">For reference: this is <em>why</em> the backward predictor (Section 8, already built) pays off so well — 76.7% of backward branches really are taken, exactly the bet it makes. Forward branches are the mirror image (90.0% <em>not</em> taken) — but less extreme, and the per-kernel spread turns out to matter a lot.</p>
+
+<h2>The counterexample against Option A</h2>
+<p><code>median</code> (compiled from real C) has two forward branches, same mnemonic, same encoded displacement — opposite behavior:</p>
+<table>
+<tbody>
+<tr><td><code>BGE disp=+48</code>, site A</td><td>6 executions</td><td class="bad">0% taken</td></tr>
+<tr><td><code>BGE disp=+48</code>, site B</td><td>6 executions</td><td class="good">100% taken</td></tr>
+</tbody>
+</table>
+<p>No property visible to a static rule — mnemonic, displacement, opcode class, "guard"/"loop" shape — can tell these two sites apart; it has to be the specific <em>site</em> (its PC) that distinguishes them. That's a direct, measured demonstration of the structural ceiling on any hand-written static heuristic, independent of how clever the heuristic is.</p>
+
+<h2>Predictor comparison — aggregate, and how many bits is enough?</h2>
+<table>
+<thead><tr><th>Scheme</th><th>Accuracy</th><th>Misprediction</th><th>New hardware state</th></tr></thead>
+<tbody>
+<tr><td>Option A — current (always not-taken)</td><td>90.00%</td><td>10.00%</td><td class="flat">none (today's baseline)</td></tr>
+<tr><td>Option B — per-PC 1-bit last-outcome</td><td class="bad">87.56%</td><td class="bad">12.44%</td><td>1 bit &times; table size</td></tr>
+<tr><td>Option B — per-PC 2-bit saturating counter</td><td class="good">91.13%</td><td class="good">8.87%</td><td>2 bits &times; table size</td></tr>
+<tr><td>Option B — per-PC 3-bit saturating counter</td><td class="good">91.70%</td><td class="good">8.30%</td><td>3 bits &times; table size</td></tr>
+<tr><td>Option B — per-PC 4-bit saturating counter</td><td class="good">91.73%</td><td class="good">8.27%</td><td>4 bits &times; table size</td></tr>
+<tr><td>Option B — per-PC 5/6/8-bit saturating counter</td><td class="flat">91.73%</td><td class="flat">8.27%</td><td class="bad">5-8 bits &times; table size — zero additional benefit</td></tr>
+</tbody>
+</table>
+<p>The 1-bit scheme is <strong>worse than doing nothing</strong> — it flips its prediction after a single opposite outcome, which thrashes badly on sites that are overwhelmingly-but-not-always one direction (several sites in <code>rv_qsort</code>/<code>rv_multiply</code> are exactly this shape). 2 bits already captures nearly all of the available win (+1.13 points); a 3rd bit buys a further +0.57; a 4th buys +0.03. <strong>From 5 bits on, the curve is completely flat</strong> — 5, 6 and 8-bit counters all measure exactly 91.73%, identical to 4-bit. More hysteresis past that point can't help, because the remaining mispredictions aren't "needs more confirmations to flip" cases — they're sites that are genuinely close to a coinflip (<code>rv_qsort</code>'s <code>BLT</code> site runs 49.6% taken) or that flip in patterns no simple saturating counter captures, however many bits it has. <strong>2 bits is the right choice</strong> — it gets ~98% of the total available accuracy gain (1.13 of 1.73 points) at a quarter the state of a 4-bit design that measures identically to a 2-bit design everywhere that matters in aggregate.</p>
+<p class="small">One nuance a pure aggregate view hides: on <code>rv_towers</code> specifically, 1-bit (69.1%) actually <em>beats</em> 2-bit (65.2%) and 3/4-bit (67.6% each) — its hot branch flips in a pattern where extra hysteresis is briefly counterproductive. No single bit-width is uniformly best per-site; the aggregate curve above is dominated by the suite's larger kernels, where 2+ bits clearly helps and 1-bit clearly hurts.</p>
+
+<h2>Predictor comparison — per kernel (where it actually matters)</h2>
+<table>
+<thead><tr><th>kernel</th><th>fwd dynamic</th><th>static</th><th>1-bit</th><th>2-bit</th><th>3-bit</th><th>4-bit</th><th>best vs static</th></tr></thead>
+<tbody>
+<tr><td>vvadd_loop</td><td>1</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td class="flat">+0.0</td></tr>
+<tr><td>dot_loop</td><td>1</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td class="flat">+0.0</td></tr>
+<tr><td>fir_loop</td><td>17</td><td>94.1%</td><td>94.1%</td><td>94.1%</td><td>94.1%</td><td>94.1%</td><td class="flat">+0.0</td></tr>
+<tr><td>matmul_loop</td><td>7</td><td>85.7%</td><td>85.7%</td><td>85.7%</td><td>85.7%</td><td>85.7%</td><td class="flat">+0.0</td></tr>
+<tr><td>rv_rsort</td><td>525</td><td>98.9%</td><td>99.4%</td><td>99.4%</td><td>99.4%</td><td>99.4%</td><td class="good">+0.5</td></tr>
+<tr><td>rv_qsort</td><td>2,096</td><td>82.0%</td><td class="bad">76.3%</td><td>82.5%</td><td>83.9%</td><td>84.0%</td><td class="good">+2.0 (4-bit)</td></tr>
+<tr><td>rv_multiply</td><td>3,300</td><td>97.0%</td><td class="bad">94.0%</td><td>97.0%</td><td>97.0%</td><td>97.0%</td><td class="flat">+0.0</td></tr>
+<tr><td>median</td><td>13</td><td>61.5%</td><td class="good">76.9%</td><td class="good">76.9%</td><td class="good">76.9%</td><td class="good">76.9%</td><td class="good">+15.4</td></tr>
+<tr><td>rv_towers</td><td>207</td><td class="bad">37.7%</td><td class="good">69.1%</td><td class="good">65.2%</td><td class="good">67.6%</td><td class="good">67.6%</td><td class="good">+31.4 (1-bit)</td></tr>
+</tbody>
+</table>
+<p class="small"><code>rv_qsort</code> is the one kernel where going past 2 bits keeps paying off a little (82.0% static &rarr; 82.5% at 2-bit &rarr; 83.9% at 3-bit &rarr; 84.0% at 4-bit, then flat) — it has several sites in the 45-67%-taken range (genuinely hard, close to a coinflip) where slightly more hysteresis helps marginally. Still a small effect next to <code>rv_towers</code>/<code>median</code>'s wins, and still flat after 4 bits.</p>
+<p class="small">6 of 16 kernels have zero forward conditional branches (fully unrolled by construction — <code>verif/bench/kernels.py</code>'s own convention) and are omitted. <code>rv_towers</code> (Towers of Hanoi, deep recursion) is the standout: its main forward branch is taken 66.8% of the time — the current static default is actively backwards there, and a dynamic predictor recovers most of the gap. <code>median</code>'s small sample (13) still shows the same pattern. The three big, data-dominated kernels (<code>rv_qsort</code>/<code>rv_rsort</code>/<code>rv_multiply</code>, 5,921 of the suite's 6,167 forward dynamic executions — 96%) are already well-served by static, which is exactly why the aggregate number looks unimpressive: it's diluted by a workload composition that happens to favor the status quo.</p>
+
+<h2>Context from the literature (not a benchmark against QUADRA)</h2>
+<p>Figures reported for other architectures/compilers/benchmark suites, included as background on how hard this problem generally is — not as a prediction of QUADRA's own numbers, since the suites, ISAs and compilers all differ:</p>
+<table>
+<thead><tr><th>Source</th><th>Approach</th><th>Reported accuracy / miss rate</th></tr></thead>
+<tbody>
+<tr><td>Ball &amp; Larus heuristics (SPECint95/2000)</td><td>Individual hand-written static heuristics (loop, pointer, opcode, guard, loop-header, call, store, return)</td><td>52–81% accuracy per heuristic (19–48% miss) — not additive; order-dependent</td></tr>
+<tr><td>Calder et al., Evidence-Based Static Prediction</td><td>Machine-learned static prediction from compile-time program features</td><td>~80% accuracy (20% miss), vs. ~75% (25% miss) for the best hand-written heuristic</td></tr>
+<tr><td>SPECint89 study</td><td>Classic BTFN (backward-taken/forward-not-taken)</td><td>~65% accuracy</td></tr>
+</tbody>
+</table>
+<p>The pattern that matches what we measured directly: across this literature, <em>better static heuristics plateau quickly</em> (Calder's ML-on-static-features only buys ~5 points over hand-written rules) — the real gains in the branch-prediction literature generally come from history-based (dynamic) schemes, not smarter static rules. That's consistent with our own direct finding (the <code>median</code> counterexample): a site's behavior is a property of <em>that site</em>, not of anything visible statically at compile time.</p>
+
+<h2>Recommendation (superseded — see addendum below)</h2>
+<p><em>This section reflects only the accuracy analysis above, before the cost-asymmetry finding. Kept for the record; the addendum below supersedes it.</em> Don't invest in Option A — there's a measured, zero-ambiguity ceiling on it (the counterexample), and the current default is already sitting at that ceiling. Option B looked real but workload-dependent: on today's suite the aggregate win was small (+1.1 accuracy points), but the two kernels with real control flow (<code>rv_towers</code>, <code>median</code>) showed a large accuracy gap. This section recommended a plain 2-bit saturating counter. <strong>That recommendation turned out to be wrong once actually measured in cycles — see below.</strong></p>
+
+<h2>Post-implementation addendum (2026-12-19)</h2>
+<p>The 2-bit table was built for real: <code>rtl/quadra_predictor.sv</code> (a direct-mapped, 64-entry, 2-bit-counter table), wired into <code>quadra_id.sv</code> (predict, reusing the existing Section 8 ID-stage adder and squash path exactly as built for backward branches) and <code>quadra_ex.sv</code> (train on every forward conditional-branch resolution), instantiated in <code>quadra_top.sv</code> and the cocotb adapter. Lint-clean, and every existing regression test (<code>test_ex</code>, <code>test_branch_flush</code>, <code>test_edge_cases</code>) still passed unmodified — first-execution behavior is identical to today's baseline by construction (the table resets to "weakly not-taken").</p>
+<p>Then the full 16-kernel suite was run through real RTL, before vs. after:</p>
+<table>
+<thead><tr><th>kernel</th><th>cycles before</th><th>cycles after</th><th>&Delta;</th></tr></thead>
+<tbody>
+<tr><td>median</td><td>120</td><td>118</td><td class="good">&minus;2</td></tr>
+<tr><td>rv_qsort</td><td>39,318</td><td>39,432</td><td class="bad">+114</td></tr>
+<tr><td>rv_rsort</td><td>48,521</td><td>48,518</td><td class="good">&minus;3</td></tr>
+<tr><td>rv_towers</td><td>9,541</td><td>9,530</td><td class="good">&minus;11</td></tr>
+<tr><td>rv_multiply</td><td>19,923</td><td>19,923</td><td class="flat">0</td></tr>
+<tr><td>the other 11 kernels</td><td colspan="2">unchanged</td><td class="flat">0</td></tr>
+<tr><td><strong>TOTAL</strong></td><td colspan="2"></td><td class="bad"><strong>+98 (net regression)</strong></td></tr>
+</tbody>
+</table>
+<p><strong>Why accuracy was the wrong metric.</strong> Forward-branch misprediction cost in this architecture is asymmetric, in a way backward branches never face: "never predict" is already free (0-cost) whenever the branch turns out not taken — the common case. Adding a predictor that sometimes guesses "taken" introduces a failure mode that didn't exist before: a <em>wrong</em> "taken" guess now costs the full 2-bundle squash where doing nothing would have cost 0, while a <em>right</em> "taken" guess only saves 1 bundle (2&rarr;1). Net effect per dynamic instance: <code>&minus;1 &times; true_positives + 2 &times; false_positives</code> — predicting taken only pays off above ~67% precision, not >50% accuracy. A cycle-level cost model built from this formula reproduced the real RTL deltas <strong>exactly</strong> (median &minus;2, rv_qsort +114, rv_rsort &minus;3, rv_towers &minus;11, rv_multiply 0) — confirming this is the actual mechanism, not an implementation bug. <code>rv_qsort</code> has several near-coinflip forward sites (49.6%, 58.6%, 67.1% taken) that generate enough false positives to cost 114 cycles, dwarfing the real, correctly-predicted wins on <code>rv_towers</code>/<code>median</code>/<code>rv_rsort</code> (16 cycles combined).</p>
+<p>A bit-width &times; threshold sweep (2 through 6 bits, every possible "predict taken" threshold) found no cheap rescue: every 2/3/4/5-bit configuration measured net-negative in aggregate; only a 6-bit counter gated at a very high, hand-tuned threshold (&asymp;52&ndash;61 of 63) reached a small net win (&minus;2 to &minus;4 cycles total) — three times the state of the plain design, for a gain within measurement noise, tuned to this specific suite rather than a principled choice.</p>
+<p><strong>Decision: reverted.</strong> All RTL/adapter changes were backed out; the repo is back to exactly the pre-predictor baseline (verified: identical cycle counts on every kernel, e.g. <code>rv_qsort</code> back to 39,318). <code>quadra_predictor.sv</code> was deleted rather than kept as a dead/unused module, since (unlike <code>relaxed_packer.py</code>'s standalone-prototype precedent) it was wired directly into the live pipeline, not opt-in.</p>
+<p><strong>The actual lesson:</strong> for a cost-asymmetric branch-resolution mechanism like this one's, accuracy is necessary but not sufficient evidence of a real win — always build the cycle-cost model from the specific hardware's own redirect mechanism before committing to a predictor design, not just from aggregate prediction-accuracy figures (the literature comparisons above, and most branch-predictor papers, implicitly assume a roughly symmetric misprediction cost, which doesn't hold here).</p>
+
+</body>
+</html>

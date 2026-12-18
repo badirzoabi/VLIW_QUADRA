@@ -20,6 +20,11 @@
 //   adopted" idea): same mechanism, for JAL only (not JALR -- see the
 //   is_jal_redirect comment below for why). Zero misprediction risk
 //   since JAL is unconditionally taken and needs no register read.
+// - Return-address-stack (RAS) redirect (quadra_ras.sv): a ret-shaped
+//   JALR (rd=x0, rs1=ra, imm=0) peeks the RAS instead of reading rs1 --
+//   sidesteps the exact reason JALR itself was excluded above (no
+//   register read needed to predict), verified against the real,
+//   fully-forwarded target in EX (quadra_ex.sv).
 // =============================================================================
 
 import quadra_pkg::*;
@@ -44,7 +49,11 @@ module quadra_id (
 
   // ---- Section 8: ID-stage predictor adder / IF redirect ----
   output logic              id_predict_valid,
-  output logic [XLEN-1:0]   id_predicted_target
+  output logic [XLEN-1:0]   id_predicted_target,
+
+  // ---- Section 8: RAS peek (quadra_ras.sv, combinational read) ----
+  input  logic               ras_peek_valid,
+  input  logic [XLEN-1:0]    ras_peek_target
 );
 
   // ------------------------------------------------------------------
@@ -244,8 +253,27 @@ module quadra_id (
   logic is_jal_redirect;
   assign is_jal_redirect = branch_alone && is_jal[0];
 
-  assign id_predict_valid     = is_backward_branch || is_jal_redirect;
-  assign id_predicted_target  = bundle_pc + imm[0]; // PC_branch / PC_jal + immediate (both PC-relative)
+  // RAS redirect (Section 8 extension, quadra_ras.sv): a "ret"-shaped
+  // JALR -- rd=x0, rs1=ra(x1), imm=0 -- is a decode-only pattern match,
+  // no register VALUE needed, so it's safe here for the same reason
+  // JAL is (contrast the general-JALR case rejected above, which needs
+  // rs1's value). Peeking the RAS is a pure read (no mutation), so it
+  // carries none of the squash-safety risk a PUSH/POP would -- those
+  // commit only in EX, once this instruction is confirmed non-squashed
+  // (see quadra_ras.sv's header for why).
+  logic is_ret_shape;
+  assign is_ret_shape = branch_alone && is_jalr[0]
+                      && rd_addr[0] == 5'd0 && rs1_addr[0] == 5'd1 && imm[0] == '0;
+
+  logic is_call;
+  assign is_call = branch_alone && is_jal[0] && rd_addr[0] == 5'd1;
+
+  logic ras_redirected;
+  assign ras_redirected = is_ret_shape && ras_peek_valid;
+
+  assign id_predict_valid     = is_backward_branch || is_jal_redirect || ras_redirected;
+  assign id_predicted_target  = ras_redirected ? ras_peek_target
+                                                : bundle_pc + imm[0]; // PC_branch / PC_jal + immediate (both PC-relative)
 
   // ------------------------------------------------------------------
   // Pack outputs.
@@ -282,6 +310,9 @@ module quadra_id (
   assign bundle_ctrl.is_cond_branch = branch_alone && is_branch[0];
   assign bundle_ctrl.is_jal         = branch_alone && is_jal[0];
   assign bundle_ctrl.is_jalr        = branch_alone && is_jalr[0];
-  assign bundle_ctrl.was_predicted  = is_backward_branch || is_jal_redirect;
+  assign bundle_ctrl.was_predicted  = is_backward_branch || is_jal_redirect || ras_redirected;
+  assign bundle_ctrl.is_call               = is_call;
+  assign bundle_ctrl.ras_redirected        = ras_redirected;
+  assign bundle_ctrl.ras_predicted_target  = ras_peek_target;
 
 endmodule : quadra_id

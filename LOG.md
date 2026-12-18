@@ -783,3 +783,115 @@ both gets a short entry here plus the full writeup there.
     does it) or reworking `harness.py`'s dmem driver timing/granularity --
     flagged here rather than silently left for a future session to
     rediscover.
+
+## 2026-12-19
+
+- **[EXPERIMENT -> REVERTED]** Scoped and implemented a 2-bit per-PC
+  saturating-counter predictor for forward conditional branches
+  (`rtl/quadra_predictor.sv`, wired into `quadra_id.sv`/`quadra_ex.sv`/
+  `quadra_top.sv`), motivated by an ISA-level measurement
+  (`reports/forward_branch_predictor_study.html`) showing `rv_towers`/
+  `median` had large static-vs-dynamic accuracy gaps. Lint-clean, all
+  existing regressions passed, ran against the full 16-kernel suite --
+  measured a **net regression: +98 cycles** (`rv_qsort` alone +114,
+  dwarfing real wins on `rv_towers`/`median`/`rv_rsort`, 16 cycles
+  combined). Root cause, confirmed by a cycle-level cost model that
+  reproduced the real RTL deltas exactly: this architecture's forward-
+  branch misprediction cost is **asymmetric** -- "never predict" is
+  already free (0 cost) whenever the branch is actually not taken (the
+  common case), so a wrong "taken" guess costs the full 2-bundle squash
+  where doing nothing would have cost 0, while a right one only saves 1
+  bundle. Net benefit requires >=67% precision, not the >50% accuracy a
+  saturating counter was measured against. Swept bit-width (2-6) x
+  threshold -- no cheap rescue; only a 6-bit counter at a hand-tuned,
+  near-maximal threshold found a small (-2 to -4 cycle) win, overfit to
+  this suite. Also checked a pure static heuristic (predict taken iff
+  forward displacement <= some threshold) against the same asymmetric
+  cost model -- every non-trivial threshold was worse than never
+  predicting at all. **Decision: reverted.** All RTL/adapter/Makefile
+  changes backed out to exactly the pre-predictor baseline (verified
+  identical cycle counts, e.g. `rv_qsort` back to 39,318);
+  `quadra_predictor.sv` deleted rather than kept unused, since it was
+  wired directly into the live pipeline, not an opt-in prototype like
+  `relaxed_packer.py`. `reports/forward_branch_predictor_study.html`
+  updated with a full post-implementation addendum rather than left
+  stale with the now-falsified "use 2-bit" recommendation.
+
+- **[CHANGE]** Added a return-address-stack (RAS) redirect for `ret`-
+  shaped `JALR` (`rd=x0, rs1=ra, imm=0`) -- see SPEC.md Section 8 for
+  the full resolved mechanism. Motivated directly by the forward-branch
+  predictor's own failure mode above: that experiment needed >=67%
+  precision to pay off and couldn't find a signal anywhere near that on
+  real forward branches; a return address is a signal that clears it
+  easily, since it almost always goes back to exactly its matching call
+  site.
+  - Measured first (ISA-level simulator, all 16 kernels, before writing
+    any RTL): simulated a RAS (push on `jal ra,..`, pop-and-compare on
+    `jalr x0,0(ra)`) against the real dynamic instruction trace -- **100%
+    precision, 0 mispredicts, 0 underflows, 588 of 588 dynamic returns**.
+    Also measured max real call-stack depth needed for full coverage:
+    11 (`rv_towers`' 7-disc recursion), everything else <=3 -- sized the
+    RAS to 16 entries, comfortable margin.
+  - **`rtl/quadra_ras.sv`** (new): 16-entry LIFO, combinational peek
+    (`peek_valid`/`peek_target`), synchronous push/pop with graceful
+    overflow handling (an `overflow` counter tracks frames pushed beyond
+    the physical array; peek is simply invalid while it's nonzero --
+    deeper recursion loses the speedup until it unwinds back into
+    range, never predicts incorrectly).
+  - **Squash-safety, worked out before writing any RTL, not discovered
+    by a failing test:** confirmed (by tracing `quadra_top.sv`'s actual
+    `ifid_squash`/`ex_squash_idex` signals cycle-by-cycle) that a bundle
+    fully, validly decoded in ID is *not* guaranteed to be on the
+    correct path -- `ex_squash_idex` can still discard it one stage
+    later if the bundle behind it in EX turns out to be an unpredicted-
+    taken forward branch. This meant the RAS push/pop (persistent state
+    mutations) had to commit in EX (`idex_slot_q`/`idex_bctrl_q`, which
+    has already survived every squash gate), not in ID alongside the
+    peek -- the peek itself carries none of that risk since it's a pure
+    read.
+  - **`rtl/quadra_pkg.sv`**: extended `bundle_ctrl_t` with `is_call`,
+    `ras_redirected`, `ras_predicted_target` (threaded ID -> EX for the
+    new target-mismatch compare below).
+  - **`rtl/quadra_id.sv`**: `is_ret_shape`/`is_call` are decode-only
+    pattern matches (register *numbers*, never values) -- the same
+    reason this is safe where general `JALR` early-redirect was
+    rejected (SPEC.md's existing "deliberately, not deferred" note).
+    RAS peek feeds the existing `id_predict_valid`/`id_predicted_target`
+    mux alongside backward-branch/`JAL` prediction.
+  - **`rtl/quadra_ex.sv`**: added `ras_target_mismatch` -- a genuinely
+    new case the existing `predicted_mispredict`/`baseline_redirect`
+    pair can't express, since both only ever compare direction (taken
+    vs. not), trivially always 1 for `JALR`. Needs an explicit address
+    compare (RAS's peeked target vs. `alu_result[3]`, the same real
+    forwarded target `JALR`'s baseline already computes) to catch a
+    stale/wrong RAS entry (e.g. a program that mutates `ra` between
+    call and return). Only squashes `ifid` (1 bundle), matching
+    `predicted_mispredict`'s existing cost. Push/pop commit here too,
+    gated on `idex_bctrl_q` (squash-safe). **Caught and fixed a bug
+    before it ever reached simulation:** the first draft pushed
+    `PC+4`, not the real architectural return address (`PC+BUNDLE_BYTES`
+    -- BUG-001's existing correction, since a call is always a lone-
+    branch bundle) -- would have made every single prediction wrong by
+    a constant 12-byte offset. Caught by re-deriving the push value
+    from `quadra_ex.sv`'s own existing ALU1 return-address computation
+    before running anything, not from a failing test.
+  - **`rtl/quadra_top.sv` / `verif/adapter/quadra_top_adapter.sv`**:
+    instantiate `quadra_ras.sv`, wire peek into `quadra_id`, push/pop
+    into `quadra_ex`.
+  - **New tests** (`verif/cocotb/test_branch_flush.py`):
+    `test_ras_call_return_1_bundle_squash` (correct prediction: verifies
+    via if_addr trace that the old 2-bundle baseline's second fetch
+    never happens, same technique as the existing `test_jal_1_bundle_squash`)
+    and `test_ras_mispredict_recovery` (a deliberately pathological
+    program that corrupts `ra` between call and return, confirming the
+    wrongly-predicted address is fetched-but-never-executed and the
+    real corrected target is what actually runs). All 8 branch-flush
+    tests and the full existing regression suite (16 tests) pass
+    unchanged.
+  - **Measured real RTL impact, full 16-kernel suite:** `rv_towers`
+    9,541 -> 9,066 cycles (-475, -5.0%); `rv_multiply` 19,923 -> 19,821
+    (-102); `rv_qsort`/`rv_rsort` -3 each; 5 kernels with exactly one
+    call each -1 each; 7 kernels with no calls unchanged. **Total: -588
+    cycles, 0 regressions** -- an exact match to the measured dynamic
+    RAS-hit count, confirming every predicted return saved exactly 1
+    bundle and none were wrong.

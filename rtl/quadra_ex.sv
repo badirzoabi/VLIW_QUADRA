@@ -29,7 +29,13 @@ module quadra_ex (
   output logic            ex_squash_ifid,
   output logic            ex_squash_idex,
   output logic            ex_redirect_valid,
-  output logic [XLEN-1:0] ex_redirect_target
+  output logic [XLEN-1:0] ex_redirect_target,
+
+  // Section 8 RAS commit outputs (quadra_ras.sv) -- confirmed (squash-
+  // safe) push/pop, one cycle after the corresponding ID-stage peek.
+  output logic            ras_push_valid,
+  output logic [XLEN-1:0] ras_push_addr,
+  output logic            ras_pop_valid
 );
 
   // ------------------------------------------------------------------
@@ -211,11 +217,39 @@ module quadra_ex (
   assign predicted_mispredict = branch_alone && bundle_ctrl.was_predicted  && !branch_taken;
   assign baseline_redirect    = branch_alone && !bundle_ctrl.was_predicted &&  branch_taken;
 
-  assign ex_squash_ifid     = predicted_mispredict || baseline_redirect;
+  // RAS target mismatch (Section 8 RAS extension, quadra_ras.sv): the one
+  // misprediction mode predicted_mispredict/baseline_redirect above can't
+  // express, because both only ever compare *direction* (taken vs not),
+  // which is trivially always 1 for JALR. A RAS-redirected return is
+  // "taken" by construction (same as any JALR) but its early-redirect
+  // target (the RAS peek, carried via bundle_ctrl.ras_predicted_target)
+  // can legitimately differ from the real, fully-forwarded target
+  // (alu_result[3] -- rs1+imm, same ALU3 computation JALR's baseline
+  // already uses) if the stack was wrong. Needs its own compare. Only
+  // squashes ifid (1 bundle, same as predicted_mispredict) -- nothing
+  // wrong-path has reached idex yet in the "was predicted" case either.
+  logic ras_target_mismatch;
+  assign ras_target_mismatch = branch_alone && bundle_ctrl.ras_redirected
+                             && (bundle_ctrl.ras_predicted_target != alu_result[3]);
+
+  assign ex_squash_ifid     = predicted_mispredict || baseline_redirect || ras_target_mismatch;
   assign ex_squash_idex     = baseline_redirect;
-  assign ex_redirect_valid  = predicted_mispredict || baseline_redirect;
+  assign ex_redirect_valid  = predicted_mispredict || baseline_redirect || ras_target_mismatch;
   assign ex_redirect_target = predicted_mispredict ? alu_result[2]   // ALU2: PC_branch+16
                                                     : alu_result[3];  // ALU3: branch/jump target
+                                                                      // (also correct for
+                                                                      // ras_target_mismatch/
+                                                                      // baseline_redirect)
+
+  // RAS push/pop commit (EX stage -- see quadra_ras.sv header for why
+  // this, not ID, is the squash-safe commit point). Pushed value must
+  // match the REAL architectural return address written to ra (ALU1,
+  // above): PC+BUNDLE_BYTES, not PC+4 -- same BUG-001 reason (a call is
+  // always a lone-branch bundle, so the next real instruction starts at
+  // the next bundle, not this bundle's own NOP-padded slot 1).
+  assign ras_push_valid = branch_alone && bundle_ctrl.is_call;
+  assign ras_push_addr  = slot_d[0].pc + BUNDLE_BYTES;
+  assign ras_pop_valid  = branch_alone && bundle_ctrl.ras_redirected;
 
   // ------------------------------------------------------------------
   // Per-slot EX/MEM latch inputs, with the branch_alone cross-slot

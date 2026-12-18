@@ -21,6 +21,7 @@
 #                          $(abspath ../../rtl/quadra_regfile.sv) \
 #                          $(abspath ../../rtl/quadra_ex.sv) \
 #                          $(abspath ../../rtl/quadra_wb.sv) \
+#                          $(abspath ../../rtl/quadra_ras.sv) \
 #                          $(abspath ../adapter/quadra_top_adapter.sv)"
 #
 # KNOWN ENVIRONMENT ISSUE: this repo's own path contains " - " (the OneDrive
