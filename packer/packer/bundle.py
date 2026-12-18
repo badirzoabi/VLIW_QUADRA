@@ -19,7 +19,7 @@ class Bundle:
 
     @property
     def base_address(self) -> int:
-        return self.index * 16
+        return self.index * isa.BUNDLE_BYTES
 
     @property
     def is_branch_alone(self) -> bool:
@@ -27,8 +27,9 @@ class Bundle:
         return self.slots[0].is_branch_or_jump
 
     def validate_shape(self) -> None:
-        if len(self.slots) != 4:
-            raise AssertionError(f"Bundle {self.index} does not have exactly 4 slots")
+        if len(self.slots) != isa.SLOTS_PER_BUNDLE:
+            raise AssertionError(
+                f"Bundle {self.index} does not have exactly {isa.SLOTS_PER_BUNDLE} slots")
         if self.is_branch_alone:
             for s in self.slots[1:]:
                 if not s.is_nop:

@@ -92,7 +92,7 @@ class Instruction:
     def final_address(self) -> Optional[int]:
         if self.bundle_index is None or self.slot_index is None:
             return None
-        return self.bundle_index * 16 + self.slot_index * 4
+        return self.bundle_index * isa.BUNDLE_BYTES + self.slot_index * 4
 
     def def_regs(self) -> FrozenSet[int]:
         """Registers this instruction writes (excluding x0, which is a no-op write)."""

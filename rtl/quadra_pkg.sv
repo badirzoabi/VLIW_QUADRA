@@ -20,6 +20,13 @@ package quadra_pkg;
   // Bundles are 4 x 32-bit words, naturally 16B-aligned (Section 1).
   localparam logic [31:0] NOP_INSTR = 32'h0000_0013; // ADDI x0,x0,0
 
+  // Single source of truth for the bundle's width in bytes -- every
+  // "+16" used throughout IF/EX (sequential fetch, JAL/JALR return
+  // address, the backward-branch fall-through-recovery address) derives
+  // from this instead of repeating the literal 32'd16 independently at
+  // each site. Mirrors the packer-side BUNDLE_BYTES in packer/packer/isa.py.
+  localparam logic [XLEN-1:0] BUNDLE_BYTES = 32'(NSLOT * 4);
+
   // --------------------------------------------------------------------
   // RV32I opcode map (bits [6:0]) -- the only opcodes SPEC.md's scope
   // requires: base ALU/branch/load-store/jump classes. No CSR, no

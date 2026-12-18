@@ -67,3 +67,17 @@ Confirmed bugs found in `SPEC.md` (or its derived artifacts), as distinct from t
 ---
 
 All four bugs were found independently by Phase 2 agents working blind, from `SPEC.md` alone — exactly the kind of gap the spec/RTL/verification isolation process (`work PLAN.txt`) is designed to surface before Phase 3.
+
+---
+
+## BUG-005: `ALU1`'s conditional-branch "subtract" is dead logic; `SPEC.md` described a mechanism that was never actually built
+
+**Type:** Spec bug — the underlying as-built design is sound and produces correct results; the wording in `SPEC.md`'s Section 4 table described a different (also-correct-if-it-had-been-built) mechanism than what the RTL actually implements, with nothing else in the document contradicting either version.
+
+**Found by:** external code-review suggestion (relayed by the user's collaborator) during a post-implementation audit, confirmed independently by direct RTL dataflow analysis.
+
+**What's wrong:** `SPEC.md` Section 4's table described `ALU1`, for a conditional branch (`BEQ`/`BNE`/.../`BGEU`), as computing `(branch.rs1 - branch.rs2)` with `branch_status` "decoded from the result + `funct3`". But the as-built `quadra_ex.sv` never does this: `branch_taken` is resolved by a separate, dedicated set of combinational comparators (`eq`, `lt_s`, `lt_u`) computed directly from `(rs1f[0], rs2f[0])`, entirely independent of `ALU1`. `ALU1`'s subtract (`alu_result[1]`) was computed every cycle in a conditional-branch bundle but never read by anything — `slot_e[1].reg_write` is forced to 0 for this case, so the result never even reaches a write port. Functionally harmless (the direct comparators are correct and were already what every passing test validated), but it is dead logic, and the spec's description of the mechanism didn't match what was actually built.
+
+**Fix:** `ALU1` is now set idle (operands 0,0 / `ALU_ADD`) for the conditional-branch case, consistent with how `ALU0`/`ALU2`/`ALU3` are already idle elsewhere in a lone-branch bundle when a slot has nothing to do. `SPEC.md` Section 4's table and its following paragraph were updated to describe the actual mechanism (dedicated comparators, `ALU1` idle) instead of the subtract-based one that was never built.
+
+**Status:** Fixed — applied to `SPEC.md` Section 4 and `rtl/quadra_ex.sv`. No behavior change (verified `alu_result[1]` was unreachable from any write port or forwarding path in this case before the fix); re-ran `test_ex.py`, `test_branch_flush.py`, and `test_edge_cases.py` after the change to confirm no regression.

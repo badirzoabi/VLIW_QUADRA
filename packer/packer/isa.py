@@ -30,6 +30,16 @@ X0 = 0  # hardwired-zero register, per SPEC.md Section 3.
 
 NOP_WORD = 0x00000013  # ADDI x0, x0, 0 -- the packer's padding instruction.
 
+# Single source of truth for the bundle's width, in slots and in bytes
+# (SPEC.md Section 1: "4 unmodified, standard 32-bit RV32I instruction
+# words"). Every other module that needs this (bundle.py's base_address,
+# instruction.py's final_address, packer.py/relaxed_packer.py's
+# scheduling) imports it from here rather than re-deriving or
+# re-hardcoding it -- the RTL side has the equivalent single source of
+# truth in quadra_pkg.sv's BUNDLE_BYTES.
+SLOTS_PER_BUNDLE = 4
+BUNDLE_BYTES = SLOTS_PER_BUNDLE * 4  # = 16
+
 
 class OpClass(Enum):
     """Packer-relevant instruction classification (SPEC.md Sections 1, 4, 7)."""
@@ -97,6 +107,10 @@ def fits_signed(value: int, bits: int) -> bool:
     return lo <= value <= hi
 
 
+def fits_unsigned(value: int, bits: int) -> bool:
+    return 0 <= value <= (1 << bits) - 1
+
+
 def sign_extend(value: int, bits: int) -> int:
     mask = (1 << bits) - 1
     value &= mask
@@ -147,6 +161,16 @@ def _u(v: int, bits: int) -> int:
     return v & ((1 << bits) - 1)
 
 
+def _check_reg(label: str, r: Optional[int]) -> None:
+    """Register-number validation (packer-side, pre-encode): a field left
+    as None (not used by this mnemonic) is fine; anything else must be a
+    real 5-bit architectural register number. Without this, an out-of-
+    range register number would previously be silently masked by _u(r, 5)
+    in the encode calls below instead of surfacing as an error."""
+    if r is not None and not (0 <= r <= 31):
+        raise ValueError(f"{label} register number {r} out of range (need 0-31)")
+
+
 def encode(mnemonic: str, rd: Optional[int], rs1: Optional[int], rs2: Optional[int],
            imm: Optional[int]) -> int:
     """Encode one instruction to its 32-bit RV32I word. Best-effort: covers
@@ -156,6 +180,9 @@ def encode(mnemonic: str, rd: Optional[int], rs1: Optional[int], rs2: Optional[i
         return NOP_WORD
     op = OPCODE[m]
     cls = classify(m)
+    _check_reg("rd", rd)
+    _check_reg("rs1", rs1)
+    _check_reg("rs2", rs2)
     if m in R_TYPE_ALU:
         f3, f7 = FUNCT3[m], FUNCT7[m]
         return (_u(f7, 7) << 25) | (_u(rs2, 5) << 20) | (_u(rs1, 5) << 15) | \
@@ -163,19 +190,36 @@ def encode(mnemonic: str, rd: Optional[int], rs1: Optional[int], rs2: Optional[i
     if m in I_TYPE_ALU:
         f3 = FUNCT3[m]
         if m in ("SLLI", "SRLI", "SRAI"):
+            if not (0 <= imm <= 31):
+                raise ValueError(f"{m} shift amount {imm} out of range (need 0-31)")
             f7 = FUNCT7[m]
             imm_field = (_u(f7, 7) << 5) | _u(imm, 5)
         else:
+            if not fits_signed(imm, 12):
+                raise ValueError(f"{m} immediate {imm} out of 12-bit signed range")
             imm_field = _u(imm, 12)
         return (imm_field << 20) | (_u(rs1, 5) << 15) | (_u(f3, 3) << 12) | \
                (_u(rd, 5) << 7) | op
     if m in ("LUI", "AUIPC"):
+        # U-type immediate is a raw, UNSIGNED 20-bit field (it fills bits
+        # [31:12] of the result directly, per imm_u() -- unlike I/S/B/J's
+        # sign-extended fields). packer.py's AUIPC resolution already
+        # produces imm in this exact unsigned 0..0xFFFFF range (it masks
+        # with `& 0xFFFFF` after its own signed-delta range check); a
+        # directly-specified LUI immediate (e.g. BASE_HI20 in a kernel)
+        # follows the same convention.
+        if not fits_unsigned(imm, 20):
+            raise ValueError(f"{m} immediate {imm} out of unsigned 20-bit range")
         return (_u(imm, 20) << 12) | (_u(rd, 5) << 7) | op
     if m in LOADS:
+        if not fits_signed(imm, 12):
+            raise ValueError(f"{m} immediate {imm} out of 12-bit signed range")
         f3 = FUNCT3[m]
         return (_u(imm, 12) << 20) | (_u(rs1, 5) << 15) | (_u(f3, 3) << 12) | \
                (_u(rd, 5) << 7) | op
     if m in STORES:
+        if not fits_signed(imm, 12):
+            raise ValueError(f"{m} immediate {imm} out of 12-bit signed range")
         f3 = FUNCT3[m]
         imm_u = _u(imm, 12)
         imm_hi, imm_lo = (imm_u >> 5) & 0x7F, imm_u & 0x1F
@@ -203,6 +247,8 @@ def encode(mnemonic: str, rd: Optional[int], rs1: Optional[int], rs2: Optional[i
         return (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | \
                (_u(rd, 5) << 7) | op
     if m == "JALR":
+        if not fits_signed(imm, 12):
+            raise ValueError(f"JALR immediate {imm} out of 12-bit signed range")
         f3 = FUNCT3[m]
         return (_u(imm, 12) << 20) | (_u(rs1, 5) << 15) | (_u(f3, 3) << 12) | \
                (_u(rd, 5) << 7) | op

@@ -39,7 +39,7 @@ module quadra_if (
 
   // Dedicated, always-on PC+16 adder (Section 2) -- separate from ALU3's
   // branch-target adder, since sequential fetch cannot wait on EX.
-  assign pc_seq = pc_q + 32'd16;
+  assign pc_seq = pc_q + BUNDLE_BYTES;
 
   always_comb begin
     priority if (id_predict_valid)       pc_next = id_predicted_target;

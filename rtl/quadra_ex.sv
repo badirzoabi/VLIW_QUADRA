@@ -117,14 +117,23 @@ module quadra_ex (
 
     if (branch_alone) begin
       if (bundle_ctrl.is_cond_branch) begin
-        // ALU1: branch compare, operands = (branch.rs1, branch.rs2), subtract.
-        finA[1] = rs1f[0]; finB[1] = rs2f[0]; finOp[1] = ALU_SUB;
+        // ALU1: idle. branch_taken is resolved below (eq/lt_s/lt_u,
+        // Section "Branch resolution") by dedicated combinational
+        // comparators operating directly on (rs1f[0], rs2f[0]) -- not by
+        // this ALU. (BUG-005: an earlier SPEC.md draft described this
+        // slot as computing a subtract whose result feeds branch_status
+        // decode; the as-built RTL uses the simpler direct-comparator
+        // form instead, so this ALU is never actually consumed here --
+        // same "genuinely idle" treatment as ALU0/ALU2/ALU3 elsewhere in
+        // a branch-alone bundle where a slot has nothing to do. See
+        // BUGS.md and SPEC.md Section 4.)
+        finA[1] = 32'b0; finB[1] = 32'b0; finOp[1] = ALU_ADD;
         // ALU2: fall-through-recovery address PC+16 (Section 8; computed
         // unconditionally here for any conditional branch -- it is only
         // architecturally *consumed* for the backward/predicted case, but
         // computing it is harmless for a forward branch since it is simply
         // not selected onto the redirect mux in that case).
-        finA[2] = slot_d[0].pc; finB[2] = 32'd16; finOp[2] = ALU_ADD;
+        finA[2] = slot_d[0].pc; finB[2] = BUNDLE_BYTES; finOp[2] = ALU_ADD;
         // ALU3: branch target PC + immediate.
         finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
       end else if (bundle_ctrl.is_jal) begin
@@ -132,14 +141,14 @@ module quadra_ex (
         // lone-branch bundle, so PC+4 would land on this same bundle's
         // own NOP-padded slot 1, not the next real instruction -- see
         // BUGS.md and SPEC.md section 4).
-        finA[1] = slot_d[0].pc; finB[1] = 32'd16; finOp[1] = ALU_ADD;
+        finA[1] = slot_d[0].pc; finB[1] = BUNDLE_BYTES; finOp[1] = ALU_ADD;
         // ALU2: idle (JAL is unconditionally taken, no recovery path needed).
         finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
         // ALU3: jump target PC + immediate.
         finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
       end else if (bundle_ctrl.is_jalr) begin
         // ALU1: return address PC+16 -> W1 (BUG-001, same reason as JAL).
-        finA[1] = slot_d[0].pc; finB[1] = 32'd16; finOp[1] = ALU_ADD;
+        finA[1] = slot_d[0].pc; finB[1] = BUNDLE_BYTES; finOp[1] = ALU_ADD;
         // ALU2: idle.
         finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
         // ALU3: jump target rs1 + immediate.
