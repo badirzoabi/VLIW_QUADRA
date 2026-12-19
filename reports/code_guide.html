@@ -107,14 +107,15 @@
 <header class="title-block">
   <div class="wrap">
     <h1>QUADRA — Annotated Source Code Guide</h1>
-    <p class="subtitle">Line-by-line walkthrough of the RTL pipeline and the Python packer, generated 2026-12-14</p>
+    <p class="subtitle">Line-by-line walkthrough of the RTL pipeline and the Python packer, generated 2026-12-14, patched 2026-12-19</p>
   </div>
 </header>
 <div class="wrap">
 <div class="intro">
 <p>This guide goes through every line of QUADRA's two production halves — the SystemVerilog RTL pipeline (<code>rtl/</code>) and the Python packer package (<code>packer/packer/</code>) — with an explanatory comment attached to each line of real code. Where the original source already carries a clear comment, it is left as written; where a line had none, one has been added. The intent is a standalone reading companion to the actual source files, not a replacement for them — line numbers match the real files exactly, so anything here can be cross-checked directly against the repo.</p>
 <div class="scope-note">
-<strong>Scope.</strong> Covers all 8 <code>rtl/*.sv</code> modules (the full IF&middot;ID&middot;EX&middot;MEM&middot;WB pipeline plus the shared package and register file) and all 7 modules of the <code>packer/packer/</code> Python package, including <code>relaxed_packer.py</code> &mdash; the experimental out-of-order scheduler prototype (see <code>LOG.md</code>'s 2026-12-14 entry), which is documented here exactly like the production modules but is <em>not</em> wired into the production packer. Test suites (<code>packer/tests/</code>, <code>verif/</code>) and <code>conftest.py</code> are intentionally out of scope: this guide covers the implementation itself, not the harnesses that check it.</p>
+<strong>Scope.</strong> Covers all 9 <code>rtl/*.sv</code> modules (the full IF&middot;ID&middot;EX&middot;MEM&middot;WB pipeline, the return-address-stack extension, plus the shared package and register file) and all 6 modules of the <code>packer/packer/</code> Python package. Test suites (<code>packer/tests/</code>, <code>verif/</code>) and <code>conftest.py</code> are intentionally out of scope: this guide covers the implementation itself, not the harnesses that check it.</p>
+<p class="scope-note" style="margin-top:0.6em;"><strong>Known gap (2026-12-19).</strong> <code>relaxed_packer.py</code> has been removed from the repo (archived outside it; see <code>LOG.md</code>) and its section below is removed with it. A new <code>rtl/quadra_ras.sv</code> (return-address stack) has been added below. <code>rtl/quadra_if.sv</code>'s section below is fully up to date, reflecting the BUG-008 fix (next-PC mux priority swapped so EX wins over ID; see <code>BUGS.md</code>). Several other files have since grown past what's shown here &mdash; <code>quadra_pkg.sv</code>, <code>quadra_top.sv</code>, <code>quadra_id.sv</code>, <code>quadra_ex.sv</code>, <code>quadra_mem.sv</code>, <code>isa.py</code>, and <code>hazards.py</code> all gained real lines (memory-ordering relaxation, branch prediction) that this guide's line-by-line walkthrough does not yet cover for those files; treat their sections below as accurate only up to the line counts shown.</p>
 </div>
 </div>
 
@@ -129,12 +130,12 @@
   <li><a href="#rtl-quadra_mem">quadra_mem.sv</a> <span class="file-path">rtl/quadra_mem.sv</span> — MEM: 4-port data memory, loads/stores</li>
   <li><a href="#rtl-quadra_wb">quadra_wb.sv</a> <span class="file-path">rtl/quadra_wb.sv</span> — WB: writeback-port gating</li>
   <li><a href="#rtl-quadra_regfile">quadra_regfile.sv</a> <span class="file-path">rtl/quadra_regfile.sv</span> — 8R/4W register file</li>
+  <li><a href="#rtl-quadra_ras">quadra_ras.sv</a> <span class="file-path">rtl/quadra_ras.sv</span> — return-address stack (RAS), predicts `ret`-shaped JALR returns</li>
   <li><a href="#pkr-isa">isa.py</a> <span class="file-path">packer/packer/isa.py</span> — ISA tables: opcode/funct maps, encode(), classify()</li>
   <li><a href="#pkr-instruction">instruction.py</a> <span class="file-path">packer/packer/instruction.py</span> — Instruction IR, def/use regs, tiny asm parser</li>
   <li><a href="#pkr-bundle">bundle.py</a> <span class="file-path">packer/packer/bundle.py</span> — Bundle dataclass, shape validation, word encoding</li>
   <li><a href="#pkr-hazards">hazards.py</a> <span class="file-path">packer/packer/hazards.py</span> — RAW/WAR/WAW, memory aliasing, cross-bundle latency</li>
   <li><a href="#pkr-packer">packer.py</a> <span class="file-path">packer/packer/packer.py</span> — the production greedy list scheduler (window=4)</li>
-  <li><a href="#pkr-relaxed_packer">relaxed_packer.py</a> <span class="file-path">packer/packer/relaxed_packer.py</span> — prototype out-of-order scheduler (window=8, experimental)</li>
   <li><a href="#pkr-init">__init__.py</a> <span class="file-path">packer/packer/__init__.py</span> — package exports</li>
 </ol>
 </nav>
@@ -550,7 +551,7 @@
 
 <section class="file-section" id="rtl-quadra_if">
 <h3 class="file-title">rtl/quadra_if.sv</h3>
-<p class="file-role">Owns the PC register and the 3-source Next-PC mux (ID-stage predicted target &gt; EX-stage redirect &gt; PC+16 sequential).</p>
+<p class="file-role">Owns the PC register and the 3-source Next-PC mux (EX-stage redirect &gt; ID-stage predicted target &gt; PC+16 sequential -- BUG-008 fix, 2026-12-19: EX now wins).</p>
 <pre class="code">
 <span class="ln">   1</span> // =============================================================================
 <span class="ln">   2</span> // quadra_if.sv
@@ -569,46 +570,56 @@
 <span class="ln">  15</span> // module.
 <span class="ln">  16</span> // =============================================================================
 <span class="ln">  17</span> 
-<span class="ln">  18</span> import quadra_pkg::*;  // brings in shared types/constants
+<span class="ln">  18</span> import quadra_pkg::*;
 <span class="ln">  19</span> 
-<span class="ln">  20</span> module quadra_if (  // the IF stage module
+<span class="ln">  20</span> module quadra_if (
 <span class="ln">  21</span>   input  logic              clk,
 <span class="ln">  22</span>   input  logic              rst_n,
 <span class="ln">  23</span> 
-<span class="ln">  24</span>   // Next-PC mux, 3 sources, priority order (Section 2):
-<span class="ln">  25</span>   //   1. id_predicted_target  -- ID-stage predictor adder (backward Bxx)
-<span class="ln">  26</span>   //   2. ex_redirect_target   -- EX-stage branch-flush correction
+<span class="ln">  24</span>   // Next-PC mux, 3 sources, priority order (Section 2, BUG-008 fix):
+<span class="ln">  25</span>   //   1. ex_redirect_target   -- EX-stage branch-flush correction
+<span class="ln">  26</span>   //   2. id_predicted_target  -- ID-stage predictor adder (backward Bxx)
 <span class="ln">  27</span>   //   3. PC+16                -- default sequential fetch
-<span class="ln">  28</span>   input  logic               id_predict_valid,  // asserted when ID has a predicted backward-branch/JAL target this cycle
-<span class="ln">  29</span>   input  logic [XLEN-1:0]    id_predicted_target,  // that predicted target address
-<span class="ln">  30</span>   input  logic               ex_redirect_valid,  // asserted when EX is issuing a branch-flush correction this cycle
-<span class="ln">  31</span>   input  logic [XLEN-1:0]    ex_redirect_target,  // the EX-stage redirect target address
-<span class="ln">  32</span> 
-<span class="ln">  33</span>   output logic [XLEN-1:0]    pc_q,       // address of the bundle fetched THIS cycle
-<span class="ln">  34</span>   output logic [XLEN-1:0]    if_addr     // = pc_q, to instruction memory
-<span class="ln">  35</span> );
-<span class="ln">  36</span> 
-<span class="ln">  37</span>   logic [XLEN-1:0] pc_seq;  // the default sequential next-PC candidate
-<span class="ln">  38</span>   logic [XLEN-1:0] pc_next;  // the next-PC mux's chosen output, registered into pc_q next cycle
-<span class="ln">  39</span> 
-<span class="ln">  40</span>   // Dedicated, always-on PC+16 adder (Section 2) -- separate from ALU3's
-<span class="ln">  41</span>   // branch-target adder, since sequential fetch cannot wait on EX.
-<span class="ln">  42</span>   assign pc_seq = pc_q + 32'd16;  // advance by one full bundle (4 instructions x 4 bytes = 16 bytes) every cycle by default
-<span class="ln">  43</span> 
-<span class="ln">  44</span>   always_comb begin  // the Next-PC priority mux
-<span class="ln">  45</span>     priority if (id_predict_valid)       pc_next = id_predicted_target;  // priority 1: ID's predicted target wins (freshest redirect, Section 2)
-<span class="ln">  46</span>     else if (ex_redirect_valid)          pc_next = ex_redirect_target;  // priority 2: EX's branch-flush correction
-<span class="ln">  47</span>     else                                 pc_next = pc_seq;  // priority 3 (default): keep fetching sequentially
-<span class="ln">  48</span>   end
+<span class="ln">  28</span>   //
+<span class="ln">  29</span>   // EX must win: id_predict_valid is computed combinationally from
+<span class="ln">  30</span>   // whatever bundle is sitting in ID *this* cycle, with no check that
+<span class="ln">  31</span>   // this is itself a wrong-path bundle EX is about to squash. If ID's
+<span class="ln">  32</span>   // bundle is on the dead fall-through side of a branch EX is correcting
+<span class="ln">  33</span>   // this same cycle (e.g. a JAL or backward branch sitting in ID right
+<span class="ln">  34</span>   // after a forward conditional branch that just resolved taken in EX),
+<span class="ln">  35</span>   // letting ID win sends fetch to a wrong address with no recovery --
+<span class="ln">  36</span>   // the squash logic only clears bundles already in flight, it cannot
+<span class="ln">  37</span>   // undo a PC that already diverged. See BUGS.md BUG-008.
+<span class="ln">  38</span>   input  logic               id_predict_valid,
+<span class="ln">  39</span>   input  logic [XLEN-1:0]    id_predicted_target,
+<span class="ln">  40</span>   input  logic               ex_redirect_valid,
+<span class="ln">  41</span>   input  logic [XLEN-1:0]    ex_redirect_target,
+<span class="ln">  42</span> 
+<span class="ln">  43</span>   output logic [XLEN-1:0]    pc_q,       // address of the bundle fetched THIS cycle
+<span class="ln">  44</span>   output logic [XLEN-1:0]    if_addr     // = pc_q, to instruction memory
+<span class="ln">  45</span> );
+<span class="ln">  46</span> 
+<span class="ln">  47</span>   logic [XLEN-1:0] pc_seq;
+<span class="ln">  48</span>   logic [XLEN-1:0] pc_next;
 <span class="ln">  49</span> 
-<span class="ln">  50</span>   always_ff @(posedge clk or negedge rst_n) begin  // the PC register itself
-<span class="ln">  51</span>     if (!rst_n) pc_q &lt;= RESET_PC;  // async reset to the reset vector
-<span class="ln">  52</span>     else        pc_q &lt;= pc_next;  // otherwise take whatever the Next-PC mux selected
-<span class="ln">  53</span>   end
-<span class="ln">  54</span> 
-<span class="ln">  55</span>   assign if_addr = pc_q;  // drive the instruction-memory address with this cycle's PC
-<span class="ln">  56</span> 
-<span class="ln">  57</span> endmodule : quadra_if  // closes the quadra_if module
+<span class="ln">  50</span>   // Dedicated, always-on PC+16 adder (Section 2) -- separate from ALU3's
+<span class="ln">  51</span>   // branch-target adder, since sequential fetch cannot wait on EX.
+<span class="ln">  52</span>   assign pc_seq = pc_q + BUNDLE_BYTES;
+<span class="ln">  53</span> 
+<span class="ln">  54</span>   always_comb begin
+<span class="ln">  55</span>     priority if (ex_redirect_valid)      pc_next = ex_redirect_target;
+<span class="ln">  56</span>     else if (id_predict_valid)           pc_next = id_predicted_target;
+<span class="ln">  57</span>     else                                 pc_next = pc_seq;
+<span class="ln">  58</span>   end
+<span class="ln">  59</span> 
+<span class="ln">  60</span>   always_ff @(posedge clk or negedge rst_n) begin
+<span class="ln">  61</span>     if (!rst_n) pc_q &lt;= RESET_PC;
+<span class="ln">  62</span>     else        pc_q &lt;= pc_next;
+<span class="ln">  63</span>   end
+<span class="ln">  64</span> 
+<span class="ln">  65</span>   assign if_addr = pc_q;
+<span class="ln">  66</span> 
+<span class="ln">  67</span> endmodule : quadra_if
 </pre>
 </section>
 
@@ -1409,6 +1420,121 @@
 <span class="ln">  60</span> endmodule : quadra_regfile  // closes the quadra_regfile module
 </pre>
 </section>
+
+<section class="file-section" id="rtl-quadra_ras">
+<h3 class="file-title">rtl/quadra_ras.sv</h3>
+<p class="file-role">Section 8 extension: a 16-entry return-address stack predicting only <code>ret</code>-shaped <code>JALR</code> returns (rd=x0, rs1=ra, imm=0). Peeked combinationally in ID for a 1-cycle-early redirect; pushed/popped only from EX, once a bundle is confirmed squash-safe. Measured 100% precision, zero mispredicts, zero underflows across all 16 original kernels.</p>
+<pre class="code">
+<span class="ln">   1</span> // =============================================================================
+<span class="ln">   2</span> // quadra_ras.sv
+<span class="ln">   3</span> //
+<span class="ln">   4</span> // Section 8 extension: a small return-address stack (RAS), predicting
+<span class="ln">   5</span> // `JALR` function returns (the `ret` shape: rd=x0, rs1=ra(x1), imm=0)
+<span class="ln">   6</span> // only. Every other JALR (computed/indirect jumps -- function pointers,
+<span class="ln">   7</span> // switch-table dispatch) and every JAL stay exactly as today: JAL keeps
+<span class="ln">   8</span> // its existing, unconditional ID-stage redirect; a non-"ret"-shaped
+<span class="ln">   9</span> // JALR keeps the EX-stage baseline.
+<span class="ln">  10</span> //
+<span class="ln">  11</span> // Why a RAS and not a saturating-counter table (contrast with the
+<span class="ln">  12</span> // forward-conditional-branch predictor this project tried and reverted,
+<span class="ln">  13</span> // see reports/forward_branch_predictor_study.html): that predictor died
+<span class="ln">  14</span> // because forward-branch misprediction cost is asymmetric here (a wrong
+<span class="ln">  15</span> // "taken" guess costs 2 bundles where doing nothing costs 0), so it
+<span class="ln">  16</span> // needed &gt;67% precision just to break even, which no saturating counter
+<span class="ln">  17</span> // delivered on this suite. A return almost always goes back to exactly
+<span class="ln">  18</span> // its matching call site -- measured 100% precision, zero mispredicts,
+<span class="ln">  19</span> // zero underflows across all 16 kernels (588 of 588 dynamic returns),
+<span class="ln">  20</span> // comfortably clearing that bar. Depth: max real call-stack depth
+<span class="ln">  21</span> // measured across the suite is 11 (rv_towers, 7-disc recursion); 16
+<span class="ln">  22</span> // entries covers it with margin.
+<span class="ln">  23</span> //
+<span class="ln">  24</span> // Squash-safety (why push/pop are driven from EX, not ID): a bundle
+<span class="ln">  25</span> // that is fully, validly decoded in ID is NOT guaranteed to be on the
+<span class="ln">  26</span> // correct path -- `ex_squash_idex` (quadra_ex.sv) can still discard it
+<span class="ln">  27</span> // one stage later, if the bundle immediately behind it in EX turns out
+<span class="ln">  28</span> // to be an unpredicted-taken forward branch. By the time a bundle is
+<span class="ln">  29</span> // latched into EX (idex_slot_q/idex_bctrl_q), it has already survived
+<span class="ln">  30</span> // every squash gate this design has (both ex_squash_ifid, applied
+<span class="ln">  31</span> // before ID, and ex_squash_idex, applied entering EX) -- so EX is this
+<span class="ln">  32</span> // design's only point where "commit a persistent state mutation" is
+<span class="ln">  33</span> // safe. The ID-stage PEEK (used for the early redirect, mirroring how
+<span class="ln">  34</span> // backward-branch/JAL prediction already works) is a pure read with no
+<span class="ln">  35</span> // mutation, so it carries none of this risk even though it runs one
+<span class="ln">  36</span> // stage earlier than the corresponding commit.
+<span class="ln">  37</span> //
+<span class="ln">  38</span> // Overflow: on a push past NDEPTH, nothing is pushed or overwritten --
+<span class="ln">  39</span> // an `overflow` counter tracks how many un-trackable frames are above
+<span class="ln">  40</span> // the physical array; peek is invalid whenever overflow != 0. On pop,
+<span class="ln">  41</span> // overflow decrements first if nonzero. This never predicts incorrectly
+<span class="ln">  42</span> // -- deeper recursion than NDEPTH just stops getting sped up until it
+<span class="ln">  43</span> // unwinds back into range, same "never wrong, sometimes not helpful"
+<span class="ln">  44</span> // philosophy as this project's other speculative mechanisms.
+<span class="ln">  45</span> // =============================================================================
+<span class="ln">  46</span>
+<span class="ln">  47</span> import quadra_pkg::*;
+<span class="ln">  48</span>
+<span class="ln">  49</span> module quadra_ras #(
+<span class="ln">  50</span>   parameter int NDEPTH = 16
+<span class="ln">  51</span> ) (
+<span class="ln">  52</span>   input  logic            clk,
+<span class="ln">  53</span>   input  logic             rst_n,
+<span class="ln">  54</span>
+<span class="ln">  55</span>   // ---- peek (ID stage, combinational read) ----
+<span class="ln">  56</span>   output logic             peek_valid,
+<span class="ln">  57</span>   output logic [XLEN-1:0]  peek_target,
+<span class="ln">  58</span>
+<span class="ln">  59</span>   // ---- push (EX stage, confirmed `JAL ra, target`) ----
+<span class="ln">  60</span>   input  logic             push_valid,
+<span class="ln">  61</span>   input  logic [XLEN-1:0]  push_addr,
+<span class="ln">  62</span>
+<span class="ln">  63</span>   // ---- pop (EX stage, confirmed RAS-redirected return) ----
+<span class="ln">  64</span>   input  logic             pop_valid
+<span class="ln">  65</span> );
+<span class="ln">  66</span>
+<span class="ln">  67</span>   localparam int PBITS = $clog2(NDEPTH + 1); // sp itself ranges 0..NDEPTH (needs the extra bit)
+<span class="ln">  68</span>   localparam int IBITS = $clog2(NDEPTH);     // an actual `stack` index is always &lt; NDEPTH
+<span class="ln">  69</span>
+<span class="ln">  70</span>   logic [XLEN-1:0] stack [NDEPTH];
+<span class="ln">  71</span>   logic [PBITS-1:0] sp;       // count of valid physical entries, 0..NDEPTH
+<span class="ln">  72</span>   logic [15:0]      overflow; // frames pushed beyond NDEPTH, not physically stored
+<span class="ln">  73</span>
+<span class="ln">  74</span>   assign peek_valid  = (overflow == '0) &amp;&amp; (sp != '0);
+<span class="ln">  75</span>   assign peek_target = stack[IBITS'(sp - 1'b1)]; // sp!=0 here (peek_valid), so sp-1 &lt; NDEPTH
+<span class="ln">  76</span>
+<span class="ln">  77</span>   always_ff @(posedge clk or negedge rst_n) begin
+<span class="ln">  78</span>     if (!rst_n) begin
+<span class="ln">  79</span>       sp       &lt;= '0;
+<span class="ln">  80</span>       overflow &lt;= '0;
+<span class="ln">  81</span>     end else begin
+<span class="ln">  82</span>       // At most one of push_valid/pop_valid fires in a cycle -- a return
+<span class="ln">  83</span>       // and a call can never share a bundle (Section 1: a branch/jump
+<span class="ln">  84</span>       // opcode is always alone in its own bundle).
+<span class="ln">  85</span>       if (push_valid) begin
+<span class="ln">  86</span>         if (overflow != '0) begin
+<span class="ln">  87</span>           overflow &lt;= overflow + 16'd1;
+<span class="ln">  88</span>         end else if (sp == NDEPTH[PBITS-1:0]) begin
+<span class="ln">  89</span>           overflow &lt;= overflow + 16'd1;
+<span class="ln">  90</span>         end else begin
+<span class="ln">  91</span>           stack[IBITS'(sp)] &lt;= push_addr; // sp &lt; NDEPTH here (else-branch of the full check above)
+<span class="ln">  92</span>           sp                &lt;= sp + 1'b1;
+<span class="ln">  93</span>         end
+<span class="ln">  94</span>       end else if (pop_valid) begin
+<span class="ln">  95</span>         if (overflow != '0) begin
+<span class="ln">  96</span>           overflow &lt;= overflow - 16'd1;
+<span class="ln">  97</span>         end else if (sp != '0) begin
+<span class="ln">  98</span>           sp &lt;= sp - 1'b1;
+<span class="ln">  99</span>         end
+<span class="ln"> 100</span>         // sp == 0 &amp;&amp; overflow == 0: genuine underflow (malformed code --
+<span class="ln"> 101</span>         // return with no matching call ever observed); no-op, matching
+<span class="ln"> 102</span>         // this cycle's peek_valid, which was already false.
+<span class="ln"> 103</span>       end
+<span class="ln"> 104</span>     end
+<span class="ln"> 105</span>   end
+<span class="ln"> 106</span>
+<span class="ln"> 107</span> endmodule : quadra_ras
+</pre>
+</section>
+
 <section class="file-section" id="pkr-isa">
 <h3 class="file-title">packer/packer/isa.py</h3>
 <p class="file-role">ISA tables: which mnemonics exist, their packer-relevant OpClass (ALU/LOAD/STORE/BRANCH/JUMP/NOP), immediate-field widths, and a best-effort RV32I word encoder used to emit real 32-bit instruction words for a packed program.</p>
@@ -1884,7 +2010,7 @@
 <span class="ln">  12</span> from .instruction import Instruction  # Instruction is the type stored in each slot
 <span class="ln">  13</span> 
 <span class="ln">  14</span> 
-<span class="ln">  15</span> @dataclass  # a plain data container -- all the real logic lives in packer.py / relaxed_packer.py
+<span class="ln">  15</span> @dataclass  # a plain data container -- all the real logic lives in packer.py
 <span class="ln">  16</span> class Bundle:
 <span class="ln">  17</span>     index: int                       # bundle's position in the packed program (0, 1, 2, ...)
 <span class="ln">  18</span>     slots: List[Instruction]         # exactly 4 Instructions (slots 0..3); NOP padding included
@@ -1925,7 +2051,7 @@
 
 <section class="file-section" id="pkr-hazards">
 <h3 class="file-title">packer/packer/hazards.py</h3>
-<p class="file-role">Dependency/resource-hazard checks: RAW/WAR/WAW register conflicts, conservative memory-address aliasing, and cross-bundle producer-latency rules. Both <code>packer.py</code> and <code>relaxed_packer.py</code> call into this module directly rather than reimplementing any of it.</p>
+<p class="file-role">Dependency/resource-hazard checks: RAW/WAR/WAW register conflicts, conservative memory-address aliasing, and cross-bundle producer-latency rules. <code>packer.py</code> calls into this module directly rather than reimplementing any of it.</p>
 <pre class="code">
 <span class="ln">   1</span> """
 <span class="ln">   2</span> Dependency / resource-hazard checks, implementing SPEC.md Section 7's
@@ -2077,7 +2203,7 @@
 
 <section class="file-section" id="pkr-packer">
 <h3 class="file-title">packer/packer/packer.py</h3>
-<p class="file-role">The production packer: greedy, independence-based list scheduling at <code>LOOKAHEAD_WINDOW=4</code>, strict oldest-in-program-order (SPEC.md's resolved decision) &mdash; this is the scheduler actually wired into the build, as opposed to <code>relaxed_packer.py</code>'s experimental out-of-order prototype.</p>
+<p class="file-role">The production packer: greedy, independence-based list scheduling at <code>LOOKAHEAD_WINDOW=4</code>, strict oldest-in-program-order (SPEC.md's resolved decision) &mdash; this is the only scheduler wired into the build.</p>
 <pre class="code">
 <span class="ln">   1</span> """
 <span class="ln">   2</span> The QUADRA packer: greedy, independence-based list scheduling of a
@@ -2302,177 +2428,6 @@
 <span class="ln"> 221</span>     for b in bundles:
 <span class="ln"> 222</span>         words.extend(b.encode_words())
 <span class="ln"> 223</span>     return bundles, words  # the final, ready-to-load 32-bit instruction-memory image
-</pre>
-</section>
-
-<section class="file-section" id="pkr-relaxed_packer">
-<h3 class="file-title">packer/packer/relaxed_packer.py</h3>
-<p class="file-role">Prototype, non-production out-of-order list scheduler (<code>window=8</code> by default) built to actually measure SPEC.md's flagged Phase-1.5 lookahead-window experiment &mdash; see <code>LOG.md</code>'s 2026-12-14 entry for the measured results and why production stays on <code>packer.py</code>'s window=4.</p>
-<pre class="code">
-<span class="ln">   1</span> """
-<span class="ln">   2</span> Prototype, NON-production packer mode: out-of-order list scheduling within
-<span class="ln">   3</span> a configurable lookahead window, to measure whether SPEC.md's own flagged
-<span class="ln">   4</span> Phase-1.5 experiment ("re-run the benchmark suite with larger windows (8,
-<span class="ln">   5</span> 16, unbounded-within-basic-block) and measure whether bundle
-<span class="ln">   6</span> utilization/IPC improves") pays off in practice.
-<span class="ln">   7</span> 
-<span class="ln">   8</span> packer.py's `pack()` showed that simply raising LOOKAHEAD_WINDOW is a
-<span class="ln">   9</span> no-op there: its scan is a hard "strict oldest-in-program-order, never
-<span class="ln">  10</span> reach past a blocker" rule (SPEC.md "Packer candidate-selection priority"),
-<span class="ln">  11</span> so a wider window is never actually consulted beyond the 4 instructions
-<span class="ln">  12</span> needed to fill a bundle. To get a *real* effect from a wider window, the
-<span class="ln">  13</span> scheduler has to be willing to skip a blocked instruction and pull in a
-<span class="ln">  14</span> later, independent one to fill the bundle instead -- true out-of-order
-<span class="ln">  15</span> list scheduling, not just a bigger slice.
-<span class="ln">  16</span> 
-<span class="ln">  17</span> This module does that, bounded to one basic block at a time (a block ends
-<span class="ln">  18</span> at, and includes, a branch/jump -- control-flow instructions are never
-<span class="ln">  19</span> reordered relative to anything, exactly as in the strict packer: they are
-<span class="ln">  20</span> always the sole occupant of their own bundle). Within a block, each round:
-<span class="ln">  21</span> 
-<span class="ln">  22</span>   1. Take the next `window` not-yet-scheduled instructions, in program
-<span class="ln">  23</span>      order (the actual pending list, not a fixed index slice -- so the
-<span class="ln">  24</span>      window always starts at the true oldest-still-pending instruction,
-<span class="ln">  25</span>      even after earlier rounds skipped some of it out of order).
-<span class="ln">  26</span>   2. Scan the window oldest-first. For each candidate:
-<span class="ln">  27</span>        - A branch/jump instruction appearing in the window (not as the
-<span class="ln">  28</span>          very first pending instruction) ends the scan outright -- it and
-<span class="ln">  29</span>          everything after it stay pending; see `pack()`'s identical rule.
-<span class="ln">  30</span>        - A branch *target* landing anywhere but bundle-slot 0 is skipped
-<span class="ln">  31</span>          (deferred, not scheduled now) -- it always re-emerges as the
-<span class="ln">  32</span>          oldest pending instruction, with a fresh empty bundle, in some
-<span class="ln">  33</span>          later round, which is the only way it can land in slot 0.
-<span class="ln">  34</span>        - Otherwise: the candidate may join the bundle only if it has no
-<span class="ln">  35</span>          register/memory-aliasing conflict (`hazards.has_bundle_conflict`)
-<span class="ln">  36</span>          and no cross-bundle latency violation (`hazards.violates_latency`)
-<span class="ln">  37</span>          against *both* what's already chosen for this bundle *and*
-<span class="ln">  38</span>          everything already skipped this round. That second check is the
-<span class="ln">  39</span>          one piece strict list scheduling doesn't need and this does: a
-<span class="ln">  40</span>          later candidate must not be allowed to jump ahead of an earlier,
-<span class="ln">  41</span>          still-pending instruction it actually depends on (RAW/WAR/WAW or
-<span class="ln">  42</span>          aliasing) -- `has_register_conflict`'s doc note that the check is
-<span class="ln">  43</span>          "flat, symmetric, direction-agnostic" is exactly what makes
-<span class="ln">  44</span>          checking it against a skipped-but-not-yet-scheduled instruction
-<span class="ln">  45</span>          as sound as checking it against an already-scheduled one.
-<span class="ln">  46</span>        - A store additionally never jumps ahead of any *other* store still
-<span class="ln">  47</span>          pending (skipped) this round, even a provably-disjoint one. This
-<span class="ln">  48</span>          is stricter than hazards.py's own may_alias (which allows two
-<span class="ln">  49</span>          disjoint stores to co-bundle) -- found necessary the hard way: a
-<span class="ln">  50</span>          benchmark kernel's completion-flag store has no register/address
-<span class="ln">  51</span>          conflict with the result stores it's meant to be reported after,
-<span class="ln">  52</span>          so a purely hazard-driven scheduler is free to retire it a bundle
-<span class="ln">  53</span>          early, racing the test harness that polls for it. Real compilers
-<span class="ln">  54</span>          solve this with an explicit fence/volatile annotation around a
-<span class="ln">  55</span>          completion flag; this prototype instead keeps *all* stores in
-<span class="ln">  56</span>          relative program order (a conservative, standard total-store-
-<span class="ln">  57</span>          order policy) -- loads and ALU ops are unaffected and still
-<span class="ln">  58</span>          reorder freely, which is where nearly all of the measured ILP
-<span class="ln">  59</span>          gain actually comes from anyway.
-<span class="ln">  60</span>        - A conflicting or misaligned candidate is recorded as skipped
-<span class="ln">  61</span>          (so later candidates in this round correctly see it as a
-<span class="ln">  62</span>          blocker too) and left pending; everything else fills the bundle.
-<span class="ln">  63</span>   3. If the window's oldest instruction itself can't be placed (the same
-<span class="ln">  64</span>      forward-progress case `pack()` handles), emit one all-NOP stall
-<span class="ln">  65</span>      bundle and retry -- identical rationale: the deepest latency
-<span class="ln">  66</span>      requirement only ever needs one extra bundle of delay.
-<span class="ln">  67</span> 
-<span class="ln">  68</span> This file is intentionally kept separate from packer.py: it is an
-<span class="ln">  69</span> experiment to measure against the spec-resolved window=4 baseline, not a
-<span class="ln">  70</span> replacement for it. Nothing imports this by default.
-<span class="ln">  71</span> """
-<span class="ln">  72</span> 
-<span class="ln">  73</span> from __future__ import annotations  # forward-reference type hints
-<span class="ln">  74</span> 
-<span class="ln">  75</span> from typing import Dict, List, Tuple
-<span class="ln">  76</span> 
-<span class="ln">  77</span> from .bundle import Bundle
-<span class="ln">  78</span> from .hazards import has_bundle_conflict, violates_latency
-<span class="ln">  79</span> from .instruction import Instruction, make_nop
-<span class="ln">  80</span> from .packer import PackerError, SLOTS_PER_BUNDLE, _build_label_info  # reuses the strict packer's error type, bundle width, and label-resolution pass directly -- no reimplementation
-<span class="ln">  81</span> 
-<span class="ln">  82</span> DEFAULT_WINDOW = 8  # the window actually used to measure the Phase-1.5 experiment (SPEC.md's flagged "8, 16, unbounded" options)
-<span class="ln">  83</span> 
-<span class="ln">  84</span> 
-<span class="ln">  85</span> def pack_relaxed(instructions: List[Instruction], window: int = DEFAULT_WINDOW) -&gt; List[Bundle]:  # the out-of-order scheduler's entry point -- same shape as packer.py's pack()
-<span class="ln">  86</span>     instructions = list(instructions)
-<span class="ln">  87</span>     _build_label_info(instructions)
-<span class="ln">  88</span> 
-<span class="ln">  89</span>     bundles: List[Bundle] = []
-<span class="ln">  90</span>     last_writer: Dict[int, Tuple[int, Instruction]] = {}
-<span class="ln">  91</span>     pending: List[Instruction] = instructions  # the real pending list (not a fixed index) -- out-of-order scheduling can leave gaps behind as it skips instructions
-<span class="ln">  92</span>     bundle_idx = 0
-<span class="ln">  93</span> 
-<span class="ln">  94</span>     while pending:  # main scheduling loop -- one iteration per bundle produced
-<span class="ln">  95</span>         look = pending[:window]  # the next `window` not-yet-scheduled instructions, from the true oldest-still-pending position
-<span class="ln">  96</span>         first = look[0]
-<span class="ln">  97</span> 
-<span class="ln">  98</span>         if violates_latency(first, last_writer, bundle_idx):  # same forward-progress guard as the strict packer -- even out-of-order, nothing can be scheduled before the oldest pending instruction's own latency constraint clears
-<span class="ln">  99</span>             bundles.append(Bundle(bundle_idx, [make_nop() for _ in range(SLOTS_PER_BUNDLE)]))  # emit one all-NOP stall bundle
-<span class="ln"> 100</span>             bundle_idx += 1
-<span class="ln"> 101</span>             continue
-<span class="ln"> 102</span> 
-<span class="ln"> 103</span>         if first.is_branch_or_jump:  # a branch/jump that's the oldest pending instruction is always scheduled alone, exactly as in the strict packer
-<span class="ln"> 104</span>             chosen = [first]
-<span class="ln"> 105</span>         else:
-<span class="ln"> 106</span>             chosen = []  # instructions accepted into this bundle so far
-<span class="ln"> 107</span>             skipped: List[Instruction] = []  # instructions examined this round but deferred -- the one piece strict scheduling never needs
-<span class="ln"> 108</span>             for candidate in look:  # scan the whole window, oldest-first, but don't stop at the first blocker
-<span class="ln"> 109</span>                 if candidate.is_branch_or_jump:
-<span class="ln"> 110</span>                     break  # never joins/jumps ahead of anything; ends this round
-<span class="ln"> 111</span>                 if len(chosen) &gt;= SLOTS_PER_BUNDLE:
-<span class="ln"> 112</span>                     break
-<span class="ln"> 113</span> 
-<span class="ln"> 114</span>                 blocked = (  # a candidate is blocked by any of five conditions
-<span class="ln"> 115</span>                     (candidate.is_branch_target and len(chosen) &gt; 0)  # a branch target must land in slot 0 -- defer it instead of letting it land elsewhere
-<span class="ln"> 116</span>                     or has_bundle_conflict(candidate, chosen)  # register hazard or memory aliasing against what's already chosen for this bundle
-<span class="ln"> 117</span>                     or has_bundle_conflict(candidate, skipped)  # the same check, but also against everything already skipped this round -- a later candidate must not jump ahead of an earlier instruction it truly depends on
-<span class="ln"> 118</span>                     or violates_latency(candidate, last_writer, bundle_idx)  # too close to its own producer for the forwarding network to cover
-<span class="ln"> 119</span>                     or (candidate.is_store and any(s.is_store for s in skipped))  # total store ordering -- a store never jumps ahead of any other still-pending store, even a provably-disjoint one (the DONE-flag race fix)
-<span class="ln"> 120</span>                 )
-<span class="ln"> 121</span>                 if blocked:
-<span class="ln"> 122</span>                     skipped.append(candidate)  # deferred, not scheduled now -- but recorded so later candidates in this same round correctly see it as a blocker too
-<span class="ln"> 123</span>                     continue
-<span class="ln"> 124</span>                 chosen.append(candidate)  # no blocker found against anything chosen or skipped so far -- this candidate fills the bundle out of order
-<span class="ln"> 125</span> 
-<span class="ln"> 126</span>             if not chosen:
-<span class="ln"> 127</span>                 raise PackerError(
-<span class="ln"> 128</span>                     f"relaxed packer made no progress at pending[0]={pending[0]!r}")
-<span class="ln"> 129</span> 
-<span class="ln"> 130</span>         slots = list(chosen) + [make_nop() for _ in range(SLOTS_PER_BUNDLE - len(chosen))]  # pad whatever wasn't filled with NOPs to reach exactly 4 slots
-<span class="ln"> 131</span>         bundle = Bundle(bundle_idx, slots)
-<span class="ln"> 132</span>         bundle.validate_shape()
-<span class="ln"> 133</span>         bundles.append(bundle)
-<span class="ln"> 134</span> 
-<span class="ln"> 135</span>         for slot_idx, instr in enumerate(chosen):  # record each scheduled instruction's final position and update the latency-tracking state
-<span class="ln"> 136</span>             instr.bundle_index = bundle_idx
-<span class="ln"> 137</span>             instr.slot_index = slot_idx
-<span class="ln"> 138</span>             for r in instr.def_regs():
-<span class="ln"> 139</span>                 last_writer[r] = (bundle_idx, instr)
-<span class="ln"> 140</span> 
-<span class="ln"> 141</span>         chosen_ids = {id(c) for c in chosen}  # identity, not equality -- two otherwise-identical NOPs/instructions must not be confused with each other
-<span class="ln"> 142</span>         pending = [p for p in pending if id(p) not in chosen_ids]  # remove exactly the instructions just scheduled, wherever they were in the pending list -- this is what makes it out-of-order, unlike the strict packer's simple index advance
-<span class="ln"> 143</span>         bundle_idx += 1
-<span class="ln"> 144</span> 
-<span class="ln"> 145</span>     for b in bundles:
-<span class="ln"> 146</span>         for slot_idx, instr in enumerate(b.slots):
-<span class="ln"> 147</span>             if instr.bundle_index is None:  # only the NOP padding slots never went through the scheduling loop above
-<span class="ln"> 148</span>                 instr.bundle_index = b.index
-<span class="ln"> 149</span>                 instr.slot_index = slot_idx
-<span class="ln"> 150</span> 
-<span class="ln"> 151</span>     return bundles
-<span class="ln"> 152</span> 
-<span class="ln"> 153</span> 
-<span class="ln"> 154</span> def assemble_relaxed(  # convenience wrapper mirroring packer.py's assemble(), using the relaxed scheduler instead of pack()
-<span class="ln"> 155</span>     instructions: List[Instruction], window: int = DEFAULT_WINDOW
-<span class="ln"> 156</span> ) -&gt; Tuple[List[Bundle], List[int]]:
-<span class="ln"> 157</span>     from .packer import resolve_addresses_and_immediates  # deferred import avoids a circular import -- packer.py doesn't import this module, so this is one-directional
-<span class="ln"> 158</span> 
-<span class="ln"> 159</span>     bundles = pack_relaxed(instructions, window=window)
-<span class="ln"> 160</span>     resolve_addresses_and_immediates(bundles)  # identical post-scheduling pass as the strict packer -- PC-relative immediates only depend on final addresses, not on how scheduling got there
-<span class="ln"> 161</span>     words: List[int] = []
-<span class="ln"> 162</span>     for b in bundles:
-<span class="ln"> 163</span>         words.extend(b.encode_words())
-<span class="ln"> 164</span>     return bundles, words
 </pre>
 </section>
 

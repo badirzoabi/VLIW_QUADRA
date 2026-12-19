@@ -27,7 +27,7 @@ class Harness:
     def __init__(self, dut):
         self.dut = dut
         self.imem = {}   # byte addr (16B aligned) -> 128-bit bundle int
-        self.dmem = {}   # word addr (4B aligned)  -> 32-bit value
+        self.dmem = {}   # byte addr -> 8-bit value (see _dmem_port_driver)
         self.write_log = []  # list of dict(cycle, port, addr, data) captured at each posedge
         self._cycle = 0
         self._stop = False
@@ -90,21 +90,66 @@ class Harness:
             dut.if_data.value = data
 
     # -------------------------------------------------------- dmem driver --
+    # Byte-addressable, matching rtl/quadra_mem.sv's own `mem` array exactly:
+    # that module builds a load's 32-bit `raw` as
+    # {mem[a+3], mem[a+2], mem[a+1], mem[a]} for the EXACT requested byte
+    # address `a` -- no word-alignment rounding. The adapter's load_word()
+    # (verif/adapter/quadra_top_adapter.sv) then extracts bits [7:0]/[15:0]
+    # per funct3, assuming `raw` is already correctly byte-positioned this
+    # way. Rounding `a` down to a word boundary here (as an earlier version
+    # of this driver did) breaks that assumption for any load whose address
+    # isn't word-aligned (BUG-006, BUGS.md): e.g. an LBU at a+1 would get
+    # byte 0 of the aligned word instead of byte 1. Reads are therefore
+    # built byte-by-byte at the exact address; see _read_word()/_write_word_aligned().
+    def _read_word(self, addr):
+        return (
+            self.dmem.get(addr, 0)
+            | (self.dmem.get(addr + 1, 0) << 8)
+            | (self.dmem.get(addr + 2, 0) << 16)
+            | (self.dmem.get(addr + 3, 0) << 24)
+        )
+
+    def _write_word_aligned(self, addr, value):
+        # Only used by the external set_dmem_word/get_dmem_word seeding and
+        # result-checking API, which is always word-granular by convention
+        # (the register dump, result offsets, etc.) -- not by the DUT's own
+        # store port (see _write_bytes below for that).
+        a = addr & 0xFFFFFFFC
+        v = value & 0xFFFFFFFF
+        for k in range(4):
+            self.dmem[a + k] = (v >> (8 * k)) & 0xFF
+
+    def _write_bytes(self, addr, value, width):
+        # Exact address, exact width -- matches rtl/quadra_mem.sv's own
+        # per-funct3 synchronous write block (SB touches only mem[a], SH
+        # only mem[a]/mem[a+1], SW all four), unlike _write_word_aligned
+        # above. No alignment rounding: a store's own address is used as-is.
+        v = value & 0xFFFFFFFF
+        for k in range(width):
+            self.dmem[addr + k] = (v >> (8 * k)) & 0xFF
+
     async def _dmem_port_driver(self, i):
         dut = self.dut
         addr_sig = getattr(dut, f"dmem_addr_{i}")
         rdata_sig = getattr(dut, f"dmem_rdata_{i}")
-        a = int(addr_sig.value) & 0xFFFFFFFC
-        rdata_sig.value = self.dmem.get(a, 0)
+        a = int(addr_sig.value)
+        rdata_sig.value = self._read_word(a)
         while True:
             await RisingEdge(dut.clk)
             await ReadOnly()
-            a = int(addr_sig.value) & 0xFFFFFFFC
-            data = self.dmem.get(a, 0)
+            a = int(addr_sig.value)
+            data = self._read_word(a)
             await NextTimeStep()
             rdata_sig.value = data
 
     # ------------------------------------------------------- write capture --
+    # Byte-exact, same fix as the read side above (BUG-006, BUGS.md):
+    # dmem_swidth_i (verif/adapter/quadra_top_adapter.sv) carries the
+    # store's width in bytes (1/2/4 for SB/SH/SW), the same mapping
+    # rtl/quadra_mem.sv's own mem_size_bytes() uses -- added specifically
+    # so a sub-word store only touches its own byte(s) at its own exact
+    # (non-word-rounded) address, instead of overwriting the whole
+    # word-aligned chunk the address happened to fall in.
     async def _write_capture(self):
         dut = self.dut
         while True:
@@ -113,9 +158,10 @@ class Harness:
             for i in range(4):
                 we = getattr(dut, f"dmem_we_{i}").value
                 if we == 1:
-                    a = int(getattr(dut, f"dmem_addr_{i}").value) & 0xFFFFFFFC
+                    a = int(getattr(dut, f"dmem_addr_{i}").value)
                     d = int(getattr(dut, f"dmem_wdata_{i}").value)
-                    self.dmem[a] = d
+                    width = int(getattr(dut, f"dmem_swidth_{i}").value)
+                    self._write_bytes(a, d, width)
                     self.write_log.append(
                         {"cycle": self._cycle, "port": i, "addr": a, "data": d}
                     )
@@ -133,10 +179,10 @@ class Harness:
         self.imem[addr & 0xFFFFFFF0] = bundle_val
 
     def set_dmem_word(self, addr, value):
-        self.dmem[addr & 0xFFFFFFFC] = value & 0xFFFFFFFF
+        self._write_word_aligned(addr, value)
 
     def get_dmem_word(self, addr):
-        return self.dmem.get(addr & 0xFFFFFFFC, 0)
+        return self._read_word(addr & 0xFFFFFFFC)
 
     async def step(self, n=1):
         for _ in range(n):

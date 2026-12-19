@@ -918,3 +918,144 @@ both gets a short entry here plus the full writeup there.
   still show identical final architectural state on both cores, with the
   same 9 expected `ra`-only divergences as before -- confirms the RAS
   changes execution speed, not architectural correctness.
+
+- **[FIX]** BUG-006 (BUGS.md): fixed a full-pipeline test-harness bug, not
+  an RTL bug. Found while importing two new real-compiled-C benchmark
+  kernels (`crc32`, `md5sum`; `verif/bench/extra_kernels.py`). `crc32`
+  failed on the full-pipeline path; direct `dmem_addr_i`/`dmem_rdata_i`
+  instrumentation showed `verif/cocotb/harness.py`'s data-memory BFM was
+  rounding every load/store address down to its word boundary before
+  responding, while `verif/adapter/quadra_top_adapter.sv`'s `load_word()`
+  (a documented non-RTL reimplementation of `quadra_mem.sv`'s own
+  byte-addressable semantics) assumes the response is already positioned
+  at the exact requested byte -- true only when that address happened to
+  already be word-aligned. Every pre-existing kernel only ever loads/
+  stores at word-aligned or lane-0 offsets, which is why this was never
+  caught; `crc32_compute()`'s `lbu` at `buf+1`, `buf+2`, ... (and
+  `bench()`'s own tight `buf[i] = (unsigned char)i` `SB` seeding loop,
+  on the store side) hit it immediately. `rtl/quadra_mem.sv` itself was
+  never in question -- it's covered independently by
+  `verif/adapter/quadra_mem_adapter.sv` + `test_mem_adapter.py`, and is
+  genuinely byte-addressable already.
+  Fix: `harness.py`'s dmem model is now keyed by exact byte address (not
+  word-aligned), with a load's response built as
+  `{dmem[a+3],dmem[a+2],dmem[a+1],dmem[a]}` for the literal requested `a`
+  -- matching `quadra_mem.sv`'s own `raw` construction exactly, no
+  rounding. Stores needed a width signal the external interface didn't
+  carry: added `dmem_swidth_0..3` to `quadra_top_adapter.sv` (reusing
+  `quadra_mem.sv`'s own `mem_size_bytes()` mapping), so a store now
+  touches exactly its own 1/2/4 bytes at its own exact address instead of
+  blindly overwriting a whole word-aligned chunk. `verif/DUT_INTERFACE.md`
+  updated with the new signal.
+  Verified: a standalone repro (`crc32_compute()` called directly at
+  `n = 1, 2, 4, 8, 16, 32, 64, 128, 256, 257, 512, 1024` bytes) now
+  matches `zlib.crc32` at every size. Re-ran the existing 16-kernel suite
+  after the fix: all 16 still pass, byte-for-byte identical results --
+  confirms no regression from either the read or write change. `crc32`
+  now passes end to end through `bench()`. `md5sum` still fails, but with
+  the exact same wrong-but-internally-consistent value the ISA simulator
+  and baseline core already agreed on before this fix -- a separate bug
+  in this session's own `verif/bench/extra_kernels.py`, unrelated to
+  BUG-006 (see below).
+
+- **[FIX]** BUG-007 (BUGS.md): found and fixed the `md5sum` bug left open
+  above. Natively compiling `md5_core.c`/`md5_driver.c` and calling `md5()`
+  directly (bypassing `bench()`) through the ISA simulator at message
+  lengths spanning the single-/multi-chunk boundary (0, 3, 43, 55, 56, 57,
+  64, 100, 128, 200 bytes) all matched `hashlib.md5` exactly, and reading
+  `bench()`'s own generated assembly found nothing wrong with its stack
+  frame or buffer-fill loop -- ruling out the C algorithm, the compiled
+  assembly, and the Python reference computation one at a time. Running
+  `extra_kernels.md5sum()` itself, unmodified, through the same ISA
+  simulator still reproduced the failure; diffing it against a hand-built
+  driver calling the identical linked object files found the one
+  difference: `md5sum()`'s own `return` statement discarded the `seed`
+  dict `c_import.link()` had just returned (`return ..., {}` instead of
+  `return ..., seed`). That `seed` dict carries a program's `.rodata`
+  initial memory contents -- confirmed directly to hold 433 entries, the
+  first being `md5_core.c`'s own `r[]` per-round shift-amount table
+  (`7, 12, 17, 22, 7, ...`). Without it seeded, `md5()`'s per-round `k[]`/
+  `r[]` constants all read as zero, giving a wrong-but-fully-deterministic
+  hash -- exactly why QUADRA, the ISA simulator, and the baseline core had
+  all agreed on the same wrong value: they were all running the same
+  zero-constant computation, not hitting three independent bugs.
+  `crc32()`'s own `return ..., {}` looks identical but was never a bug,
+  because `crc32_bench.c`'s CRC loop has no precomputed table and depends
+  on no seed data at all; `md5sum()` copied that pattern without checking
+  whether its own program shared that property.
+  Fix: one line, `extra_kernels.py`'s `md5sum()` now returns `seed` instead
+  of `{}`. Verified at the ISA-simulator level (now matches `hashlib.md5`
+  exactly) and via the full 18-kernel RTL regression: all 18 now pass,
+  including `crc32` (BUG-006) and `md5sum` (this bug) together, no
+  regressions on the 16 pre-existing kernels.
+
+- **[CHANGE]** Removed `packer/packer/relaxed_packer.py` (the prototype
+  out-of-order, window=8 list-scheduling packer) and its A/B benchmark
+  test, `verif/cocotb/test_relaxed_packer_bench.py`, from the repo. Both
+  were a standalone, never-production-integrated experiment (see the
+  entries above from when it was built and measured) -- `packer.py` and
+  `hazards.py` only ever *mentioned* it in comments, never imported from
+  it, so removing it changes no behavior; those two dangling comment
+  references were updated to drop the mention. The experiment's full
+  write-up, methodology and results stay exactly where they already were
+  (above, and `reports/forward_branch_predictor_study.html`) -- this
+  removal doesn't touch either. Both files are archived outside the repo,
+  at `PROJECT_B_ARCHIVE/relaxed_packer_experiment/` (sibling to this
+  project's own folder), for anyone who wants to pick the experiment back
+  up later.
+
+- **[BUG FOUND EXTERNALLY -> FIXED]** An independent external design
+  review of `rtl/*.sv` and `packer/` (a from-the-RTL, spec-blind review,
+  not produced by this project's own agents, delivered as a slide deck)
+  flagged a critical finding: `quadra_if.sv`'s next-PC mux gave the
+  ID-stage predictor priority over EX's branch-flush correction, on the
+  stated (pre-fix) rationale that ID is "the freshest redirect." Cross-
+  checked every specific, falsifiable claim in that deck against this
+  session's actual RTL/packer source before acting on any of it -- several
+  held up exactly (this finding; `quadra_id.sv`'s R-type decode silently
+  mapping unimplemented M-extension opcodes like `MULH`/`DIV`/`REM` onto
+  `SLL`/`SLT`/etc. instead of faulting; `packer.py`'s already-documented
+  AUIPC hi20-only relocation limitation), its own "bugs found during the
+  build" narrative matched this project's real BUG-001 through BUG-005
+  almost exactly (independently arriving at the same history), but one
+  specific claim (a packer immediate silently truncating out-of-range
+  values with no error) did **not** reproduce -- `isa.py`'s `encode()`
+  already raises `ValueError` for exactly that case, confirmed already
+  present in committed `HEAD`, not something added this session. The
+  deck's own "next steps" (RAS, a benchmark suite vs. baseline, synthesis
+  if wanted) were also clearly already done by the time it was reviewed --
+  it reflects an earlier project snapshot, not current `HEAD`. Reproduced
+  the critical finding directly against this repo's real RTL (not taken
+  on the deck's word) by tracing `quadra_id.sv`'s `id_predict_valid`
+  (`is_backward_branch || is_jal_redirect || ras_redirected`, purely
+  combinational off whatever bundle is in ID this cycle, with no check
+  that EX is squashing it as wrong-path this same cycle) against
+  `quadra_if.sv`'s mux priority -- confirmed the race is real: an
+  unpredicted forward conditional branch resolving taken in EX, with a
+  `JAL`/backward-branch sitting in ID on the dead fall-through side that
+  same cycle, lost the mux to that dead bundle's own prediction, steering
+  fetch to its target with no recovery.
+  - **Fix:** swapped `rtl/quadra_if.sv`'s next-PC mux priority -- EX now
+    checked first, ID second -- and updated `SPEC.md` Section 2 to match
+    and explain why (BUG-008, added to `BUGS.md`).
+  - **New regression** (`verif/cocotb/test_branch_flush.py`):
+    `test_forward_branch_taken_not_steered_by_wrong_path_jal`, reproducing
+    the exact scenario from the external review (`addi x1,x0,1; bne
+    x1,x0,SKIP` forward-taken; `jal x0,FAR` as the wrong-path fall-through
+    bundle). Confirmed this test is a real regression test, not a false
+    sense of security, the hard way: it initially reported "passed" after
+    reverting the priority back to the buggy order, which turned out to
+    be a **stale cached Verilator build silently not recompiling** (the
+    object file's mtime was older than the edited source, but `make`
+    still reused it) -- a clean rebuild (`rm -rf sim_build`) with the
+    buggy priority correctly **failed** (the wrong-path `JAL`'s target was
+    fetched), and the same clean rebuild with the fix correctly passed.
+    Lesson: a WSL/Verilator regression check after any RTL edit in this
+    environment must force a clean rebuild, not trust `make`'s own
+    dependency tracking.
+  - **Full regression re-run clean** (`test_if/id/ex/wb/branch_flush/
+    edge_cases/random`): all pass, no regressions.
+  - **Full 18-kernel benchmark suite re-run** after the fix: every cycle
+    count bit-for-bit identical to `reports/benchmark_report.html`'s
+    existing numbers -- behavior-neutral for every real kernel, since none
+    of them happens to trigger this specific race.

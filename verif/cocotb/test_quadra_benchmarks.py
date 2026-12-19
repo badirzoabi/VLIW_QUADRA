@@ -38,6 +38,7 @@ import kernels  # noqa: E402
 import c_kernels  # noqa: E402
 import c_loop_kernels  # noqa: E402
 import rvtests_kernels  # noqa: E402
+import extra_kernels  # noqa: E402
 
 MAX_CYCLES = 200000
 MAX_EXTRA_CYCLES = 200  # for the register-dump tail, after DONE_OFFSET is observed
@@ -197,3 +198,13 @@ async def test_rv_towers(dut):
 @cocotb.test()
 async def test_rv_multiply(dut):
     await _run_kernel(dut, "rv_multiply", rvtests_kernels.RV_KERNELS["rv_multiply"])
+
+
+@cocotb.test()
+async def test_crc32(dut):
+    await _run_kernel(dut, "crc32", extra_kernels.EXTRA_KERNELS["crc32"])
+
+
+@cocotb.test()
+async def test_md5sum(dut):
+    await _run_kernel(dut, "md5sum", extra_kernels.EXTRA_KERNELS["md5sum"])

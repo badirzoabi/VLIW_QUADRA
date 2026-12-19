@@ -38,10 +38,11 @@ import kernels  # noqa: E402
 import c_kernels  # noqa: E402
 import c_loop_kernels  # noqa: E402
 import rvtests_kernels  # noqa: E402
+import extra_kernels  # noqa: E402
 import run_baseline_kernel  # noqa: E402
 
 ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS, **c_loop_kernels.LOOP_KERNELS,
-               **rvtests_kernels.RV_KERNELS}
+               **rvtests_kernels.RV_KERNELS, **extra_kernels.EXTRA_KERNELS}
 
 _MEMWRITE_RE = re.compile(r"MEMWRITE: addr=0x([0-9a-fA-F]+) data=0x([0-9a-fA-F]+)")
 _BENCH_RE = re.compile(r"BENCH: core=quadra kernel=(\S+) cycles=")

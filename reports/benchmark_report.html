@@ -55,7 +55,7 @@
 <body>
 <main>
   <h1>QUADRA vs. Baseline — Benchmark Report</h1>
-  <div class="subtitle">Phase 3 performance comparison (work PLAN.txt): 16 benchmark kernels, run for real on both the QUADRA RTL and a standard 5-stage scalar pipelined RISC-V core — including a deliberate hunt for the best- and worst-case speedup, 1 kernel compiled from real C rather than hand-written, 4 more realistic compiled-C loop kernels with real runtime trip counts, and 4 whole compiled programs from <code>riscv-tests</code> (quicksort, radix sort, recursive Towers of Hanoi, software multiply).</div>
+  <div class="subtitle">Phase 3 performance comparison (work PLAN.txt): 18 benchmark kernels, run for real on both the QUADRA RTL and a standard 5-stage scalar pipelined RISC-V core — including a deliberate hunt for the best- and worst-case speedup, 1 kernel compiled from real C rather than hand-written, 4 more realistic compiled-C loop kernels with real runtime trip counts, 4 whole compiled programs from <code>riscv-tests</code> (quicksort, radix sort, recursive Towers of Hanoi, software multiply), and 2 more real compiled-C programs exercising dense byte-level memory traffic (CRC-32, MD5).</div>
 
   <div class="meta-grid">
     <div class="meta-card"><div class="label">QUADRA DUT</div><div class="value">Real RTL via <code>verif/adapter/quadra_top_adapter.sv</code> (<code>quadra_if/id/regfile/ex/wb</code>, unmodified), driven by cocotb — <code>verif/cocotb/test_quadra_benchmarks.py</code></div></div>
@@ -65,7 +65,7 @@
   </div>
 
   <div class="summary-banner">
-    <span class="count">16 / 16</span>
+    <span class="count">18 / 18</span>
     <span>kernels: correct results on both cores, real measured cycle counts</span>
   </div>
   <div class="summary-banner" style="background:var(--card-bg); color:var(--fg); border:1px solid var(--border);">
@@ -76,6 +76,10 @@
 
   <div class="note">
     <strong>Updated 2026-12-19 — full fresh re-measurement, both cores.</strong> Since this report's original run, the RTL gained a memory-ordering relaxation (byte-range store-to-load/store-to-store forwarding), a return-address-stack predictor for <code>ret</code>-shaped <code>JALR</code>, and a dead-logic fix (BUG-005) — and the benchmark harness itself gained a register-dump postamble (for the DUT-vs-DUT diff below) partway through this kernel suite's own history. Every number on this page is a fresh measurement against current <code>main</code>, both cores, re-run end to end — not a patch of only the numbers that changed. <strong>Baseline is identical to the original run, cycle-for-cycle, on all 16 kernels</strong> (it was never touched); only QUADRA's numbers moved, and only on the 9 kernels that call a function (the RAS's precondition) or that the memory-ordering relaxation could pack more densely (<code>rv_qsort</code>/<code>rv_towers</code>). <code>Instructions</code>/<code>bundles</code> below include each kernel's register-dump postamble (fixed-size, runs after the timed <code>cycles</code> window, so it never inflates cycles — same convention as the DONE-flag cutoff itself); <code>cycles</code> and <code>speedup</code> are unaffected by it.
+  </div>
+
+  <div class="note">
+    <strong>Also 2026-12-19, same day — 2 kernels added (<code>crc32</code>, <code>md5sum</code>), and two real bugs found and fixed while landing them.</strong> <code>verif/bench/extra_kernels.py</code> adds a 7th adversary group (below): real compiled C exercising dense, byte-granular memory traffic rather than word-granular loop bodies. Importing it surfaced two genuine, unrelated bugs, both now fixed (full write-ups in <code>BUGS.md</code>): <strong>BUG-006</strong> — the full-pipeline verification harness (<code>verif/cocotb/harness.py</code>) and adapter (<code>verif/adapter/quadra_top_adapter.sv</code>) rounded every data-memory address to a word boundary, silently breaking any load/store at a non-word-aligned byte offset; <code>rtl/quadra_mem.sv</code> itself was never at fault (it's genuinely byte-addressable already, and is checked independently by its own standalone adapter/testbench) — fixed by making the harness's read path byte-exact and adding a new <code>dmem_swidth_i</code> signal so the write path commits only the bytes a sub-word store actually touches. <strong>BUG-007</strong> — unrelated to BUG-006, found immediately after fixing it: <code>extra_kernels.md5sum()</code> discarded the <code>.rodata</code> seed data (<code>c_import.link()</code>'s own `seed` dict, carrying <code>md5_core.c</code>'s <code>k[]</code>/<code>r[]</code> per-round MD5 constant tables) by returning <code>{}</code> instead of forwarding it — every round then ran against all-zero constants, giving a wrong-but-fully-deterministic hash (which is exactly why QUADRA, an independent ISA-level Python simulator, and the baseline core all agreed on the same wrong answer before the fix: all three were faithfully executing the same zero-constant computation). Fixed by returning the real <code>seed</code> dict instead. Both fixes verified end to end: all 16 pre-existing kernels unchanged, both new kernels now correct on both cores, and the DUT-vs-DUT diff below extended to cover them too.
   </div>
 
   <div class="note">
@@ -270,6 +274,33 @@
     </div>
   </div>
 
+  <h2>Cycle count — lower is faster (seventh adversary group: byte-level hashing/CRC, own scale)</h2>
+  <div class="note" style="margin-bottom:12px;">
+    Own scale again — <code>crc32</code>'s baseline cycle count (176,442) sets the scale for both bars here.
+  </div>
+  <div class="legend">
+    <span><span class="swatch" style="background:var(--bar-quadra)"></span>QUADRA (4-wide VLIW)</span>
+    <span><span class="swatch" style="background:var(--bar-base)"></span>Baseline (scalar 5-stage)</span>
+  </div>
+  <div class="chart">
+    <div class="chart-row">
+      <div class="kname">crc32</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:45.4%">80,046</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:100%">176,442</div></div>
+      </div>
+      <div class="speedup">2.20×</div>
+    </div>
+    <div class="chart-row">
+      <div class="kname">md5sum</div>
+      <div class="bar-group">
+        <div class="bar-track"><div class="bar-fill quadra" style="width:22.4%">39,536</div></div>
+        <div class="bar-track"><div class="bar-fill base" style="width:53.0%">93,515</div></div>
+      </div>
+      <div class="speedup">2.37×</div>
+    </div>
+  </div>
+
   <h2>Full results</h2>
   <table>
     <thead><tr>
@@ -293,6 +324,8 @@
       <tr><td>multiply <span class="cat">(software multiply, 100 pairs, riscv-tests)</span></td><td class="num">29.2%</td><td class="num">187</td><td class="num">116</td><td class="num">19,821</td><td class="num">56,415</td><td class="num">2.85×</td><td class="status">MATCH</td></tr>
       <tr><td>towers <span class="cat">(Hanoi, 7 discs, recursive, riscv-tests)</span></td><td class="num">34.8%</td><td class="num">335</td><td class="num">247</td><td class="num">9,066</td><td class="num">20,499</td><td class="num">2.26×</td><td class="status">MATCH</td></tr>
       <tr><td>qsort <span class="cat">(quicksort, 512 ints, recursive, riscv-tests)</span></td><td class="num">30.5%</td><td class="num">256</td><td class="num">178</td><td class="num">39,315</td><td class="num">80,355</td><td class="num">2.04×</td><td class="status">MATCH</td></tr>
+      <tr><td>crc32 <span class="cat">(1024 bytes, real compiled C)</span></td><td class="num">14.8%</td><td class="num">87</td><td class="num">51</td><td class="num">80,046</td><td class="num">176,442</td><td class="num">2.20×</td><td class="status">MATCH</td></tr>
+      <tr><td>md5sum <span class="cat">(1000 bytes, real compiled C, Embench-iot)</span></td><td class="num">28.6%</td><td class="num">327</td><td class="num">205</td><td class="num">39,536</td><td class="num">93,515</td><td class="num">2.37×</td><td class="status">MATCH</td></tr>
     </tbody>
   </table>
   <div class="note">
@@ -300,7 +333,7 @@
   </div>
 
   <div class="note">
-    <strong>Beyond "the output matches": a direct register-file and memory diff, DUT vs. DUT.</strong> Every kernel's postamble now also dumps all 32 architectural registers to a fixed memory region (<code>kernels.REG_DUMP_OFFSET</code>) after its timed completion (so this never inflates the cycle counts above), and <code>verif/bench/compare_states.py</code> reads that dump back from <em>both</em> cores and diffs it value-for-value against each other — not against a hand-computed reference. Result: <strong>all 32 registers + every result address are byte-for-byte identical on both cores, for all 16 kernels</strong>, with exactly 9 expected exceptions — one per kernel that calls into a function (<code>JAL ra, ...</code>): <code>median</code>, the 4 loop kernels, and all 4 <code>riscv-tests</code> programs (every one of which calls its own <code>bench()</code> entry point, and <code>qsort</code>/<code>towers</code> additionally call themselves recursively many times at runtime — none of which changes that exactly one register, <code>ra</code>, ends up architecturally different). E.g. <code>median</code>: QUADRA <code>0x110</code> vs. baseline <code>0x00400054</code>; <code>rv_qsort</code>: QUADRA <code>0x20</code> vs. baseline <code>0x0040000c</code> — because <code>ra</code> holds a return address, and the two cores lay out code at different granularities (QUADRA: 16 bytes/bundle; baseline: 4 bytes/instruction). Every one of the 9 was verified arithmetically to be exactly the architecturally correct return point on each side, not a bug — the 7 hand-written straight-line kernels never call anything, so this divergence can't arise for them at all.
+    <strong>Beyond "the output matches": a direct register-file and memory diff, DUT vs. DUT.</strong> Every kernel's postamble now also dumps all 32 architectural registers to a fixed memory region (<code>kernels.REG_DUMP_OFFSET</code>) after its timed completion (so this never inflates the cycle counts above), and <code>verif/bench/compare_states.py</code> reads that dump back from <em>both</em> cores and diffs it value-for-value against each other — not against a hand-computed reference. Result: <strong>all 32 registers + every result address are byte-for-byte identical on both cores, for all 18 kernels</strong>, with exactly 11 expected exceptions — one per kernel that calls into a function (<code>JAL ra, ...</code>): <code>median</code>, the 4 loop kernels, all 4 <code>riscv-tests</code> programs, and both new kernels, <code>crc32</code> (calls <code>crc32_compute()</code>) and <code>md5sum</code> (calls <code>md5()</code>) (every one of which calls its own <code>bench()</code> entry point, and <code>qsort</code>/<code>towers</code> additionally call themselves recursively many times at runtime — none of which changes that exactly one register, <code>ra</code>, ends up architecturally different). E.g. <code>median</code>: QUADRA <code>0x110</code> vs. baseline <code>0x00400054</code>; <code>rv_qsort</code>/<code>crc32</code>/<code>md5sum</code>: QUADRA <code>0x20</code> vs. baseline <code>0x0040000c</code> — because <code>ra</code> holds a return address, and the two cores lay out code at different granularities (QUADRA: 16 bytes/bundle; baseline: 4 bytes/instruction). Every one of the 11 was verified arithmetically to be exactly the architecturally correct return point on each side, not a bug — the 7 hand-written straight-line kernels never call anything, so this divergence can't arise for them at all.
   </div>
 
   <h2>Why QUADRA isn't a flat 4×, and why MUL-heavy kernels win more</h2>
@@ -332,7 +365,7 @@ SRC=~/qproj_build/rtl
 make MODULE=test_quadra_benchmarks TOPLEVEL=quadra_top_adapter \
      VERILOG_SOURCES="$SRC/quadra_pkg.sv $SRC/quadra_if.sv $SRC/quadra_id.sv \
                        $SRC/quadra_regfile.sv $SRC/quadra_ex.sv $SRC/quadra_wb.sv \
-                       ~/qproj_build/verif/adapter/quadra_top_adapter.sv" \
+                       $SRC/quadra_ras.sv ~/qproj_build/verif/adapter/quadra_top_adapter.sv" \
      sim</pre>
     Cycle counts come straight from each test's own printed line, e.g. <code>BENCH: core=quadra kernel=matmul2x2 cycles=20 instructions=44 bundles=18 lwsw_pct=47.7</code> — no separate measurement step; the cocotb test itself counts clock edges from reset until its kernel's DONE-flag write is observed (see <code>_run_kernel()</code>'s <code>while h.get_dmem_word(done_addr) != done_val: await h.step(1); cycles += 1</code> loop). Packaged as <code>verif/bench/run_quadra_bench.sh</code> for one-line reruns.
     <br><br>
@@ -354,7 +387,9 @@ python3 run_baseline_kernel.py matmul_loop</pre>
     <br><br>
     <strong>5. The 4 riscv-tests whole-program kernels:</strong> <code>verif/bench/rvtests_kernels.py</code> pins each program's compiled <code>bench.s</code>/<code>mem.s</code> verbatim under <code>verif/bench/c_src/rvtests/&lt;program&gt;/out/</code> and links them with <code>verif/bench/c_import.py</code> — a small mini-linker that places global data, resolves <code>%hi</code>/<code>%lo</code>/<code>la</code>/<code>call</code>/<code>tail</code>, and renames per-file local labels so two linked files can both use <code>.L1</code> — then feeds the result through the same <code>translate_gcc_asm</code> pseudo-op pass every other compiled kernel uses. Also carried over unmodified from the sibling QUADRA Ultra project (<code>verif/xbench/rvtests_kernels.py</code> + <code>c_import.py</code>), whose <code>RVTESTS_PLAN.md</code> fixed the exact 4 programs/inputs in advance.
     <br><br>
-    <strong>6. Direct register-file/memory diff (both cores against each other):</strong> run the QUADRA suite with its output captured, then diff:
+    <strong>7. The 2 byte-level hashing/CRC kernels:</strong> <code>verif/bench/extra_kernels.py</code> pins <code>crc32_bench.c</code> (written fresh for this project, BSD-3-Clause-compatible) and Embench-iot's own <code>md5.c</code> (MIT, kept byte-for-byte as published, under <code>verif/bench/c_src/extra/</code>), compiled the same way as every other compiled kernel and linked with the same <code>c_import.py</code> mini-linker — <code>md5sum</code> additionally links <code>mem.s</code> (the same <code>memcpy</code> the <code>riscv-tests</code> programs already pulled in) and depends on its own linked <code>.rodata</code> (the MD5 round-constant tables) being seeded into memory correctly, which is exactly what BUG-007 (<code>BUGS.md</code>) got wrong at first.
+    <br><br>
+    <strong>8. Direct register-file/memory diff (both cores against each other):</strong> run the QUADRA suite with its output captured, then diff:
     <pre style="background:var(--card-bg); border:1px solid var(--border); border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:0.8rem;">cd ~/qproj_build/verif/cocotb
 make MODULE=test_quadra_benchmarks TOPLEVEL=quadra_top_adapter VERILOG_SOURCES="..." \
      sim &gt; /tmp/quadra_run.log 2&gt;&amp;1
@@ -364,7 +399,7 @@ python3 compare_states.py /tmp/quadra_run.log</pre>
   </div>
 
   <footer>
-    Kernel definitions: <code>verif/bench/kernels.py</code> (asm text, expected values, optional pre-seeded data, register-dump postamble). Compiled-C kernel: <code>verif/bench/c_kernels.py</code>, <code>verif/bench/gcc_asm_import.py</code> (GCC pseudo-op translator), <code>verif/bench/build_c_kernel.sh</code> (compile provenance). Realistic compiled-C loop kernels: <code>verif/bench/c_loop_kernels.py</code>. riscv-tests whole-program kernels: <code>verif/bench/rvtests_kernels.py</code>, <code>verif/bench/c_import.py</code> (mini-linker), <code>verif/bench/c_src/rvtests/</code> (pinned per-program compiled asm). The loop kernels and the riscv-tests kernels are both ported unmodified from the sibling QUADRA Ultra project's <code>verif/xbench/</code>. Cross-core register/memory diff: <code>verif/bench/compare_states.py</code>. Flat (non-bundled) assembler for the baseline: <code>verif/bench/flat_asm.py</code>. QUADRA cocotb test: <code>verif/cocotb/test_quadra_benchmarks.py</code>. Baseline testbench: <code>baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp</code> (new; the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count). Baseline build/run scripts: <code>verif/bench/build_baseline.sh</code>, <code>verif/bench/run_baseline_kernel.py</code>.
+    Kernel definitions: <code>verif/bench/kernels.py</code> (asm text, expected values, optional pre-seeded data, register-dump postamble). Compiled-C kernel: <code>verif/bench/c_kernels.py</code>, <code>verif/bench/gcc_asm_import.py</code> (GCC pseudo-op translator), <code>verif/bench/build_c_kernel.sh</code> (compile provenance). Realistic compiled-C loop kernels: <code>verif/bench/c_loop_kernels.py</code>. riscv-tests whole-program kernels: <code>verif/bench/rvtests_kernels.py</code>, <code>verif/bench/c_import.py</code> (mini-linker), <code>verif/bench/c_src/rvtests/</code> (pinned per-program compiled asm). The loop kernels and the riscv-tests kernels are both ported unmodified from the sibling QUADRA Ultra project's <code>verif/xbench/</code>. Byte-level hashing/CRC kernels: <code>verif/bench/extra_kernels.py</code>, <code>verif/bench/c_src/extra/</code> (<code>crc32_bench.c</code>, Embench-iot's <code>md5.c</code> as <code>md5_core.c</code>, and QUADRA's own driver plumbing in <code>md5_driver.c</code>). Cross-core register/memory diff: <code>verif/bench/compare_states.py</code>. Flat (non-bundled) assembler for the baseline: <code>verif/bench/flat_asm.py</code>. QUADRA cocotb test: <code>verif/cocotb/test_quadra_benchmarks.py</code>. Baseline testbench: <code>baseline/riscv-simple-sv/testbench/pipeline/bench_main.cpp</code> (new; the project's own <code>main.cpp</code> only implements the official riscv-tests pass/fail signature convention and reports no cycle count). Baseline build/run scripts: <code>verif/bench/build_baseline.sh</code>, <code>verif/bench/run_baseline_kernel.py</code>.
   </footer>
 </main>
 </body>

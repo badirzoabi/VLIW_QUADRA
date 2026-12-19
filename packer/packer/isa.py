@@ -33,10 +33,9 @@ NOP_WORD = 0x00000013  # ADDI x0, x0, 0 -- the packer's padding instruction.
 # Single source of truth for the bundle's width, in slots and in bytes
 # (SPEC.md Section 1: "4 unmodified, standard 32-bit RV32I instruction
 # words"). Every other module that needs this (bundle.py's base_address,
-# instruction.py's final_address, packer.py/relaxed_packer.py's
-# scheduling) imports it from here rather than re-deriving or
-# re-hardcoding it -- the RTL side has the equivalent single source of
-# truth in quadra_pkg.sv's BUNDLE_BYTES.
+# instruction.py's final_address, packer.py's scheduling) imports it from
+# here rather than re-deriving or re-hardcoding it -- the RTL side has
+# the equivalent single source of truth in quadra_pkg.sv's BUNDLE_BYTES.
 SLOTS_PER_BUNDLE = 4
 BUNDLE_BYTES = SLOTS_PER_BUNDLE * 4  # = 16
 

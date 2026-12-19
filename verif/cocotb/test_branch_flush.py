@@ -376,3 +376,55 @@ async def test_ras_mispredict_recovery(dut):
     assert h.get_dmem_word(POISON_ADDR + 0x170) == 0, (
         "mispredict recovery failed: never reached the real (corrected) target"
     )
+
+
+@cocotb.test()
+async def test_forward_branch_taken_not_steered_by_wrong_path_jal(dut):
+    """BUG-008 regression (found by an independent external design review,
+    confirmed against this RTL): a forward conditional branch's own
+    fall-through bundle -- fetched speculatively, on the wrong path, the
+    cycle before the branch resolves -- can itself be a JAL. That JAL's
+    id_predict_valid fires combinationally from whatever bundle is
+    sitting in ID this cycle, with no check that EX is about to correct
+    away from it. With the old next-PC mux priority (ID before EX), that
+    wrong-path JAL's own target won the mux over the branch's real,
+    same-cycle EX correction, steering fetch to the JAL's target with no
+    recovery -- the idex/ifid squash logic clears bundles already in
+    flight, it cannot undo a PC that already diverged.
+
+    Program: addi x1,x0,1; bne x1,x0,SKIP (forward, taken); jal x0,FAR
+    (the immediate fall-through bundle, wrong-path). FAR must never be
+    fetched; SKIP must be. Fixed in rtl/quadra_if.sv (EX now wins the
+    next-PC mux) -- see BUGS.md BUG-008 and SPEC.md section 2."""
+    h = await _setup(dut)
+    BR = PROG_START + 0x10        # 0x20 holds `addi x1,x0,1`
+    WRONG_PATH_JAL = BR + 0x10    # fall-through bundle after BR -- on the wrong path
+    FAR = PROG_START + 0x100      # WRONG_PATH_JAL's own target -- must never be fetched
+    SKIP = PROG_START + 0x200     # BR's real (taken) target -- must be reached
+    prog = _base_setup()
+    prog.update({
+        PROG_START:        isa.bundle(isa.addi(1, 0, 1)),
+        BR:                isa.branch_alone_bundle(isa.bne(1, 0, SKIP - BR)),
+        WRONG_PATH_JAL:    isa.branch_alone_bundle(isa.jal(0, FAR - WRONG_PATH_JAL)),
+        FAR:               poison_bundle(),
+        SKIP:              isa.bundle(result_store(1, 0x180)),
+    })
+    _load(h, prog)
+
+    trace = []
+    for _ in range(30):
+        await h.step(1)
+        trace.append(await h.sample_if_addr())
+
+    assert FAR not in trace, (
+        f"BUG-008 regression: wrong-path JAL's own target ({hex(FAR)}) was fetched -- "
+        f"ID's stale prediction won the next-PC mux over EX's same-cycle branch "
+        f"correction. Trace: {[hex(a) for a in trace]}"
+    )
+    assert SKIP in trace, f"SKIP ({hex(SKIP)}) never fetched. Trace: {[hex(a) for a in trace]}"
+    assert h.get_dmem_word(POISON_ADDR) == SENTINEL, (
+        "BUG-008 regression: wrong-path JAL's target executed (poison tripped)"
+    )
+    assert h.get_dmem_word(POISON_ADDR + 0x180) == 1, (
+        "never reached BR's real (taken) target"
+    )

@@ -21,10 +21,20 @@ module quadra_if (
   input  logic              clk,
   input  logic              rst_n,
 
-  // Next-PC mux, 3 sources, priority order (Section 2):
-  //   1. id_predicted_target  -- ID-stage predictor adder (backward Bxx)
-  //   2. ex_redirect_target   -- EX-stage branch-flush correction
+  // Next-PC mux, 3 sources, priority order (Section 2, BUG-008 fix):
+  //   1. ex_redirect_target   -- EX-stage branch-flush correction
+  //   2. id_predicted_target  -- ID-stage predictor adder (backward Bxx)
   //   3. PC+16                -- default sequential fetch
+  //
+  // EX must win: id_predict_valid is computed combinationally from
+  // whatever bundle is sitting in ID *this* cycle, with no check that
+  // this is itself a wrong-path bundle EX is about to squash. If ID's
+  // bundle is on the dead fall-through side of a branch EX is correcting
+  // this same cycle (e.g. a JAL or backward branch sitting in ID right
+  // after a forward conditional branch that just resolved taken in EX),
+  // letting ID win sends fetch to a wrong address with no recovery --
+  // the squash logic only clears bundles already in flight, it cannot
+  // undo a PC that already diverged. See BUGS.md BUG-008.
   input  logic               id_predict_valid,
   input  logic [XLEN-1:0]    id_predicted_target,
   input  logic               ex_redirect_valid,
@@ -42,8 +52,8 @@ module quadra_if (
   assign pc_seq = pc_q + BUNDLE_BYTES;
 
   always_comb begin
-    priority if (id_predict_valid)       pc_next = id_predicted_target;
-    else if (ex_redirect_valid)          pc_next = ex_redirect_target;
+    priority if (ex_redirect_valid)      pc_next = ex_redirect_target;
+    else if (id_predict_valid)           pc_next = id_predicted_target;
     else                                 pc_next = pc_seq;
   end
 

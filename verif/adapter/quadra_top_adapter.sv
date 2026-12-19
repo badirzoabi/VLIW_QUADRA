@@ -37,6 +37,20 @@
 //     the real module directly and drive its slot_e/slot_w ports without
 //     going through IF/ID/EX/WB at all.
 //
+//     BUG-006 (BUGS.md) follow-up: the external dmem_* ports as originally
+//     defined here carry no load/store width, so harness.py's dmem BFM
+//     could not replicate quadra_mem.sv's byte-exact semantics for a
+//     sub-word access at a non-word-aligned address -- only word-aligned
+//     loads/stores happened to work. Reads were fixed by making the BFM's
+//     read genuinely byte-addressable (no address rounding needed, since
+//     load_word() below already assumes raw[7:0]/[15:0] is the exact
+//     requested byte/halfword, same as quadra_mem.sv's own `raw`). Stores
+//     need the store's width to know how many bytes to touch at the exact
+//     address (quadra_mem.sv's own per-funct3 case in its synchronous
+//     write block) -- dmem_swidth_* (added below) carries exactly that,
+//     reusing the same mem_size_bytes() encoding quadra_mem.sv already
+//     uses internally.
+//
 // Every other adapter signal is either a real port already on
 // quadra_if/quadra_id/quadra_wb, or a direct hierarchical reference (XMR)
 // into the unmodified quadra_ex instance for two wires SPEC.md's EX
@@ -57,6 +71,7 @@ module quadra_top_adapter (
   output logic [31:0]  dmem_wdata_0, dmem_wdata_1, dmem_wdata_2, dmem_wdata_3,
   output logic         dmem_we_0, dmem_we_1, dmem_we_2, dmem_we_3,
   output logic         dmem_re_0, dmem_re_1, dmem_re_2, dmem_re_3,
+  output logic [2:0]   dmem_swidth_0, dmem_swidth_1, dmem_swidth_2, dmem_swidth_3,
   input  logic [31:0]  dmem_rdata_0, dmem_rdata_1, dmem_rdata_2, dmem_rdata_3,
 
   output logic         dbg_wb_valid_0, dbg_wb_valid_1, dbg_wb_valid_2, dbg_wb_valid_3,
@@ -242,18 +257,33 @@ module quadra_top_adapter (
   // Reimplements its documented load_word semantics against the
   // external dmem_rdata_* ports instead of an internal array.
   // ===================================================================
-  logic [31:0] dmem_addr  [NSLOT];
-  logic [31:0] dmem_wdata [NSLOT];
-  logic        dmem_we    [NSLOT];
-  logic        dmem_re    [NSLOT];
-  logic [31:0] dmem_rdata [NSLOT];
+  logic [31:0] dmem_addr   [NSLOT];
+  logic [31:0] dmem_wdata  [NSLOT];
+  logic        dmem_we     [NSLOT];
+  logic        dmem_re     [NSLOT];
+  logic [2:0]  dmem_swidth [NSLOT];
+  logic [31:0] dmem_rdata  [NSLOT];
+
+  // Same access-width-in-bytes mapping as rtl/quadra_mem.sv's own
+  // mem_size_bytes() (LB/SB/LBU=1, LH/SH/LHU=2, else=4) -- only meaningful
+  // here when dmem_we[s] is set; harness.py's write-capture consumes it to
+  // know exactly how many bytes (starting at the exact, non-rounded
+  // address) a store should touch.
+  function automatic logic [2:0] store_width_bytes(logic [2:0] funct3);
+    unique case (funct3)
+      3'b000: store_width_bytes = 3'd1;  // SB
+      3'b001: store_width_bytes = 3'd2;  // SH
+      default: store_width_bytes = 3'd4; // SW
+    endcase
+  endfunction
 
   always_comb begin
     for (int s = 0; s < NSLOT; s++) begin
-      dmem_addr[s]  = exmem_q[s].result;
-      dmem_wdata[s] = exmem_q[s].store_data;
-      dmem_we[s]    = exmem_q[s].is_store;
-      dmem_re[s]    = exmem_q[s].is_load;
+      dmem_addr[s]   = exmem_q[s].result;
+      dmem_wdata[s]  = exmem_q[s].store_data;
+      dmem_we[s]     = exmem_q[s].is_store;
+      dmem_re[s]     = exmem_q[s].is_load;
+      dmem_swidth[s] = store_width_bytes(exmem_q[s].funct3);
     end
   end
 
@@ -265,6 +295,8 @@ module quadra_top_adapter (
   assign dmem_we_2    = dmem_we[2];    assign dmem_we_3    = dmem_we[3];
   assign dmem_re_0    = dmem_re[0];    assign dmem_re_1    = dmem_re[1];
   assign dmem_re_2    = dmem_re[2];    assign dmem_re_3    = dmem_re[3];
+  assign dmem_swidth_0 = dmem_swidth[0]; assign dmem_swidth_1 = dmem_swidth[1];
+  assign dmem_swidth_2 = dmem_swidth[2]; assign dmem_swidth_3 = dmem_swidth[3];
 
   assign dmem_rdata[0] = dmem_rdata_0; assign dmem_rdata[1] = dmem_rdata_1;
   assign dmem_rdata[2] = dmem_rdata_2; assign dmem_rdata[3] = dmem_rdata_3;

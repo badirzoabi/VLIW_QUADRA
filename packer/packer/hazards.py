@@ -127,10 +127,10 @@ def has_bundle_conflict(candidate: Instruction, already_in_bundle) -> bool:
     one still-packer-owned memory-ordering case below).
 
     `already_in_bundle` must be in slot order (oldest/lowest-slot first --
-    true of `chosen` in packer.py and relaxed_packer.py, both of which
-    build it by appending accepted candidates in scan order). That lets
-    this function treat "earlier in the list" as "earlier in program
-    order", which is what the directional memory check needs.
+    true of `chosen` in packer.py, which builds it by appending accepted
+    candidates in scan order). That lets this function treat "earlier in
+    the list" as "earlier in program order", which is what the
+    directional memory check needs.
     """
     for other in already_in_bundle:
         if has_register_conflict(candidate, other):

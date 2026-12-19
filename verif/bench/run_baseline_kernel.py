@@ -21,10 +21,11 @@ import kernels  # noqa: E402
 import c_kernels  # noqa: E402
 import c_loop_kernels  # noqa: E402
 import rvtests_kernels  # noqa: E402
+import extra_kernels  # noqa: E402
 import flat_asm  # noqa: E402
 
 ALL_KERNELS = {**kernels.KERNELS, **c_kernels.C_KERNELS, **c_loop_kernels.LOOP_KERNELS,
-               **rvtests_kernels.RV_KERNELS}
+               **rvtests_kernels.RV_KERNELS, **extra_kernels.EXTRA_KERNELS}
 
 BASE_ADDR = 0x00400000
 TESTBENCH_BIN = os.path.expanduser(
