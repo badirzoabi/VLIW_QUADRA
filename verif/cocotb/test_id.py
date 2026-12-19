@@ -5,6 +5,10 @@ Covers:
   - the 8 RF read ports bound per slot (slot i -> R(2i)=rs1, R(2i+1)=rs2)
   - the WB -> D bypass, for a consumer exactly 3 bundles behind its
     producer (the same-cycle RF write/read collision)
+  - same-bundle WAR/WAW (SPEC.md Section 7 invariant 1, 2026-12-19
+    update): no longer packer-excluded, hardware-resolved instead --
+    see test_same_bundle_waw_highest_slot_wins and
+    test_same_bundle_war_reads_pre_bundle_value
 
 Correctness is observed externally (per verif/DUT_INTERFACE.md strategy 1)
 by routing every value under test through a register that gets stored to
@@ -128,3 +132,57 @@ async def test_wb_to_d_bypass_two_ports_same_register(dut):
 
     assert h.get_dmem_word(BASE + 0x50) == 0x77 * 2
     assert h.get_dmem_word(BASE + 0x54) == 0x77
+
+
+@cocotb.test()
+async def test_same_bundle_waw_highest_slot_wins(dut):
+    """SPEC.md Section 7 invariant 1 (2026-12-19 update): two slots in the
+    same bundle writing the same destination register is no longer
+    packer-excluded -- both the RF write-port loop (quadra_regfile.sv) and
+    the WB->D bypass mux (quadra_id.sv) resolve a same-cycle, same-address
+    multi-write by picking the highest-slot-index (= latest-in-program-
+    order) writer. slot0 and slot1 both target x15 with different values;
+    a consumer 3 bundles behind (forced through the WB->D bypass path)
+    must observe slot1's value, never slot0's dead write."""
+    h = await _setup(dut)
+    waw = isa.bundle(slot0=isa.addi(15, 0, 0x11), slot1=isa.addi(15, 0, 0x22))
+    b1 = isa.bundle()
+    b2 = isa.bundle()
+    consumer = isa.bundle(isa.add(23, 15, 0))
+    dump = isa.bundle(isa.sw(BASE_REG, 23, 0x60))
+    prog = _li_base() + [waw, b1, b2, consumer] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=6)
+
+    val = h.get_dmem_word(BASE + 0x60)
+    assert val == 0x22, (
+        f"same-bundle WAW resolved wrong: consumer got {val:#x}, expected "
+        f"0x22 (slot1's value, the latest write -- not slot0's dead 0x11)"
+    )
+
+
+@cocotb.test()
+async def test_same_bundle_war_reads_pre_bundle_value(dut):
+    """SPEC.md Section 7 invariant 1 (2026-12-19 update): an earlier slot
+    reading a register that a later slot in the *same* bundle writes is no
+    longer packer-excluded, because all 4 slots' ID-stage reads happen in
+    one cycle, three pipeline stages before that same bundle's own writes
+    land in WB. slot0 reads x16 (seeded earlier); slot1, same bundle,
+    writes a new value to x16. slot0's result must reflect the OLD
+    (pre-bundle) value of x16, proving it never observed slot1's not-yet-
+    computed write."""
+    h = await _setup(dut)
+    seed = isa.bundle(isa.addi(16, 0, 0x05))  # x16 = 0x05, well before the WAR bundle
+    filler = [isa.bundle() for _ in range(4)]
+    war = isa.bundle(
+        slot0=isa.add(24, 16, 0),      # x24 = x16 (old value expected)
+        slot1=isa.addi(16, 0, 0x99),   # same bundle: x16 := 0x99
+    )
+    dump = isa.bundle(isa.sw(BASE_REG, 24, 0x64))
+    prog = _li_base() + [seed] + filler + [war] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=6)
+
+    val = h.get_dmem_word(BASE + 0x64)
+    assert val == 0x05, (
+        f"same-bundle WAR unsafe: slot0 got {val:#x}, expected the "
+        f"pre-bundle value 0x05 (it must not see slot1's same-bundle write)"
+    )

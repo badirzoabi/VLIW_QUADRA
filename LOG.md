@@ -1059,3 +1059,147 @@ both gets a short entry here plus the full writeup there.
     count bit-for-bit identical to `reports/benchmark_report.html`'s
     existing numbers -- behavior-neutral for every real kernel, since none
     of them happens to trigger this specific race.
+
+- **[VERIFICATION GAP CLOSED]** `rtl/quadra_mem.sv`'s own Verilog (in
+  particular its byte-range store-to-load/store-to-store forwarding
+  network, 2026-12-18) was previously exercised only by the isolated
+  unit-level pair `verif/adapter/quadra_mem_adapter.sv` +
+  `verif/cocotb/test_mem_adapter.py` (no IF/ID/EX/WB, raw per-slot
+  stimulus) -- every full-pipeline test and the 18-kernel benchmark suite
+  instead ran against `verif/adapter/quadra_top_adapter.sv`'s own
+  from-scratch reimplementation of `load_word()`'s semantics against
+  external `dmem_*` ports, because `quadra_mem.sv`'s internal 64KB array
+  has no port-level interface to tap. Raised independently (question:
+  "what is this Memory stage testing?") and closed the same session.
+  - **Fix:** `quadra_mem.sv`'s own `slot_e[]`/`slot_w[]` ports are already
+    a complete pipeline-shaped interface (address, store data, width,
+    valid -- everything `exmem_q` already carries), so there was nothing
+    actually stopping a direct instantiation except test-side seeding/
+    checking. `quadra_top_adapter.sv` now instantiates the real module
+    directly (`u_mem`); the from-scratch reimplementation and the now-
+    unused external `dmem_addr/wdata/we/re/swidth/rdata_*` ports are
+    removed. `verif/cocotb/harness.py`'s `set_dmem_word`/`get_dmem_word`
+    now poke/peek `u_mem.mem[]` through a hierarchical reference (the
+    same XMR technique already used for `u_ex`'s debug taps) instead of
+    driving those ports; it picks this path automatically
+    (`hasattr(dut, "u_mem")`) so `verif/stub/quadra_stub.sv` (which still
+    has the external-port model) is unaffected.
+  - **Three real bugs found and fixed in the testbench itself while
+    wiring this up** (none in `quadra_mem.sv`'s own Verilog, confirmed by
+    the unit-level pair's tests staying green throughout, unmodified):
+    1. `rtl/quadra_mem.sv`'s internal `mem[]` array has no reset (real
+       memory doesn't reset to zero either) and persists across
+       `@cocotb.test()` functions sharing one simulation binary. The old
+       Python-dict BFM implicitly gave every test fresh, zeroed memory (a
+       new `Harness()` = a new empty dict); without an equivalent for the
+       real array, a kernel's test could see a *previous* kernel's
+       leftover writes at the same addresses. Fixed by zeroing the whole
+       array in `Harness.reset()` when `_real_mem`.
+    2. Queuing that many (65536) deferred `.value=` array-element writes
+       in the exact same scheduling callback as another pending signal
+       write (`rst_n.value = 0`) was empirically confirmed to silently
+       drop **all** of them on this cocotb/Verilator combination, with no
+       error -- confirmed by timing the loop (near-instant, meaning it
+       never actually ran) vs. the same loop run with nothing else
+       pending beforehand (genuinely ~1.1s, and correct). Tried
+       separating them with a plain `await NextTimeStep()` next -- that
+       let a real clock edge slip in and broke almost every other test's
+       exact-cycle-count assertions, so it was reverted. Fixed properly
+       by switching every testbench-side poke of `u_mem.mem[]`
+       (`_mem_array_clear`, `_mem_array_write_word_aligned`) from
+       `.value =` to `.setimmediatevalue()`, which applies synchronously
+       with no deferred-write phase to race or need flushing at all.
+    3. A tight `await h.step(1)` (bare `RisingEdge`, no settle) immediately
+       followed by reading `get_dmem_word()` raced the real module's own
+       synchronous store write (NBA) for the exact cycle a kernel's DONE
+       flag first lands -- the same class of bug `_imem_driver`'s own
+       comment already documents for `if_addr` (a bare `RisingEdge` can
+       resume before a clocked process's NBA update has propagated).
+       Showed up as a uniform **+1 cycle** on all 18 benchmark kernels
+       (every kernel ends with the identical DONE-flag poll, so the same
+       one-cycle observation lag hit every one of them identically).
+       Fixed by adding `Harness.settle()` (`await ReadOnly()`) and calling
+       it right after each `step()` in `test_quadra_benchmarks.py`'s two
+       polling loops, rather than changing `step()` itself (which every
+       other already-passing test relies on staying a bare `RisingEdge`).
+  - **Full regression re-run clean** (`test_if/id/ex/wb/branch_flush/
+    edge_cases/random/trace_capture/packer_integration`) plus the
+    unit-level `quadra_mem_adapter` pair: all pass, no regressions.
+  - **Full 18-kernel benchmark suite re-run**: every cycle count
+    bit-for-bit identical to `reports/benchmark_report.html`'s existing
+    numbers -- behavior-neutral, now with the real forwarding network
+    actually exercised end-to-end by every one of them instead of a
+    reimplementation of it.
+
+- **[CHANGE]** Relaxed SPEC.md Section 7 invariant 1 (within-bundle
+  register independence): only RAW is still packer-excluded; same-bundle
+  WAR and WAW are hardware-resolved, not packer-forbidden. Motivated by a
+  user question challenging the original flat "no RAW/WAR/WAW" rule --
+  on inspection, that rule was never actually hardware-necessary for
+  WAR/WAW, just the literal, unexamined spec-text reading (the old
+  `hazards.py` module docstring already said as much, citing the timing
+  argument but choosing the conservative rule anyway "to avoid inventing
+  hardware behavior the spec does not commit to").
+  - **Why WAR is safe:** all 4 slots share one ID-stage register read,
+    three pipeline stages before that same bundle's own writes land in
+    WB. A bundle's own writes don't exist yet, at any point, while it is
+    still being read -- there is no same-cycle race to resolve, unlike
+    the analogous (and genuinely unresolvable) memory WAR case from the
+    2026-12-18 memory-ordering relaxation, where a load and a store
+    execute in the very same stage.
+  - **Why WAW is safe:** both `quadra_regfile.sv`'s write-port loop and
+    `quadra_id.sv`'s `WB->D` bypass mux already resolve a same-cycle
+    same-register collision by picking the highest-slot-index (=
+    latest-in-program-order) writer -- fixed slot-order iteration with
+    unconditional overwrite on each match, the exact same trick
+    `quadra_mem.sv`'s own store loop already uses for its own (already-
+    trusted, Section 5) WAW resolution. Since this is a fixed-depth,
+    non-stalling pipeline with no out-of-order completion, every slot of
+    a bundle always commits at WB on the identical cycle, so "highest
+    slot wins" always means "latest in program order wins" -- confirmed
+    by reading both modules, **no RTL logic changed at all**, only the
+    framing of their existing comments (from "the packer guarantees this
+    never happens" to "this is a trusted, deliberate resolution").
+  - `packer/packer/hazards.py`'s `has_register_conflict` rewritten:
+    RAW-only, and now directional (`earlier`, `later`) rather than
+    symmetric -- its caller, `has_bundle_conflict`, updated to pass
+    arguments in the matching order. SPEC.md Section 3 (`WB->D` bypass
+    pseudocode), Section 6 (WB), Section 7 invariant 1, and a new
+    "Resolved" entry all updated; `rtl/quadra_regfile.sv`/
+    `rtl/quadra_id.sv`'s comments reframed to match.
+  - **Packer test suite**: 70 tests pass (69 previous + 1 new property
+    test). Fixed 3 tests that had encoded the old stricter rule as
+    correct behavior (`test_waw_hazard_splits_bundle` /
+    `test_war_hazard_also_splits_bundle_per_literal_spec_rule` in
+    `test_packer_edge_cases.py`, now asserting the pair co-bundles
+    instead of splitting; `test_jal_writes_link_reg_no_reads` in
+    `test_hazards.py`, which had mislabeled a WAW pair as a RAW
+    "conflicting" case).
+  - **New cocotb regression tests** in `verif/cocotb/test_id.py`:
+    `test_same_bundle_waw_highest_slot_wins` (two slots writing the same
+    register in one bundle; a consumer 3 bundles behind, forced through
+    the `WB->D` bypass path, must observe the later slot's value) and
+    `test_same_bundle_war_reads_pre_bundle_value` (an earlier slot
+    reading a register a later slot in the same bundle writes must see
+    the pre-bundle value). Both pass against the real RTL.
+  - **Full regression re-run clean** (all 10 full-pipeline modules plus
+    the unit-level `quadra_mem_adapter` pair): all pass, no regressions.
+  - **Full 18-kernel benchmark suite re-measured**: the 7 fully-unrolled,
+    independent-register kernels (`vector_add`, `dot_product`, `fir4`,
+    `matmul2x2`, `memcpy`, `independent_alu`, `sequential_sum`) are
+    unchanged -- nothing to exploit, no same-bundle register reuse in
+    their code. The other 11 measurably improved (bundles, cycles
+    before -> after): `median` 58,119 -> 49,110; `vvadd_loop` 25,240 ->
+    24,208; `dot_loop` 27,209 -> 26,208; `fir_loop` 31,899 -> 30,883;
+    `matmul_loop` 40,1678 -> 38,1641; `rv_rsort` 251,48518 -> 242,45446;
+    `rv_multiply` 116,19821 -> 112,19620; `rv_towers` 247,9066 ->
+    233,8312; `rv_qsort` 178,39315 -> 170,36123; `crc32` 51,80046 ->
+    46,77995; `md5sum` 205,39536 -> 190,33384 (largest single win,
+    -15.6%). All 18 kernels still pass their own correctness checks.
+    `reports/benchmark_report.html` updated with a fresh re-measurement
+    note and the new numbers.
+  - New reusable scripts added, `verif/cocotb/run_regression.sh` and
+    `run_benchmarks.sh` (both rsync `rtl/`/`verif/` to a space-free WSL
+    path first, per this Makefile's own documented path-with-spaces
+    limitation, then run against the real adapter RTL) -- one-command
+    reruns instead of ad hoc shell invocations.

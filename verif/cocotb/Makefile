@@ -5,14 +5,14 @@
 #
 # To run against the real Chip Designer RTL instead, point TOPLEVEL and
 # VERILOG_SOURCES at the adapter under verif/adapter/ -- NOT at
-# rtl/quadra_top.sv directly, which only exposes clk/rst_n (its instruction/
-# data memories are self-contained internally, with no port-level interface
-# for cocotb to drive). The adapter wires the real per-stage modules
-# (quadra_if/id/regfile/ex/wb, unmodified) to the same port list this
-# Makefile's default stub already uses -- see verif/adapter/quadra_top_adapter.sv's
-# header for the two documented deviations (MEM in particular: quadra_mem.sv
-# itself is not instantiated, since it has no memory port to redirect either --
-# see LOG.md):
+# rtl/quadra_top.sv directly, which only exposes clk/rst_n (its instruction
+# memory is self-contained internally, with no port-level interface for
+# cocotb to drive). The adapter wires the real per-stage modules
+# (quadra_if/id/regfile/ex/mem/wb, unmodified -- quadra_mem.sv included,
+# 2026-12-19, LOG.md) to the same port list this Makefile's default stub
+# already uses, minus the stub's dmem_* ports (harness.py talks to the real
+# quadra_mem instance's internal array directly instead -- see that
+# adapter's header comment):
 #
 #   make MODULE=test_branch_flush TOPLEVEL=quadra_top_adapter \
 #        VERILOG_SOURCES="$(abspath ../../rtl/quadra_pkg.sv) \
@@ -20,6 +20,7 @@
 #                          $(abspath ../../rtl/quadra_id.sv) \
 #                          $(abspath ../../rtl/quadra_regfile.sv) \
 #                          $(abspath ../../rtl/quadra_ex.sv) \
+#                          $(abspath ../../rtl/quadra_mem.sv) \
 #                          $(abspath ../../rtl/quadra_wb.sv) \
 #                          $(abspath ../../rtl/quadra_ras.sv) \
 #                          $(abspath ../adapter/quadra_top_adapter.sv)"
@@ -48,8 +49,10 @@
 #
 # verif/adapter/quadra_mem_adapter.sv + test_mem_adapter.py are a SEPARATE,
 # unit-level pair: they instantiate the real rtl/quadra_mem.sv directly (no
-# IF/ID/EX/WB), closing the coverage gap noted above (deviation 2) where
-# the full-pipeline adapter can't tap the real MEM module at all:
+# IF/ID/EX/WB) with raw per-slot stimulus. Now that quadra_top_adapter.sv
+# also instantiates the real module (2026-12-19), this pair is no longer
+# the only path that reaches it -- it remains useful as an isolated,
+# minimal-stimulus cross-check:
 #   make MODULE=test_mem_adapter TOPLEVEL=quadra_mem_adapter \
 #        VERILOG_SOURCES="$(abspath ../../rtl/quadra_pkg.sv) \
 #                          $(abspath ../../rtl/quadra_mem.sv) \

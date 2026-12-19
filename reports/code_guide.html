@@ -115,7 +115,7 @@
 <p>This guide goes through every line of QUADRA's two production halves — the SystemVerilog RTL pipeline (<code>rtl/</code>) and the Python packer package (<code>packer/packer/</code>) — with an explanatory comment attached to each line of real code. Where the original source already carries a clear comment, it is left as written; where a line had none, one has been added. The intent is a standalone reading companion to the actual source files, not a replacement for them — line numbers match the real files exactly, so anything here can be cross-checked directly against the repo.</p>
 <div class="scope-note">
 <strong>Scope.</strong> Covers all 9 <code>rtl/*.sv</code> modules (the full IF&middot;ID&middot;EX&middot;MEM&middot;WB pipeline, the return-address-stack extension, plus the shared package and register file) and all 6 modules of the <code>packer/packer/</code> Python package. Test suites (<code>packer/tests/</code>, <code>verif/</code>) and <code>conftest.py</code> are intentionally out of scope: this guide covers the implementation itself, not the harnesses that check it.</p>
-<p class="scope-note" style="margin-top:0.6em;"><strong>Known gap (2026-12-19).</strong> <code>relaxed_packer.py</code> has been removed from the repo (archived outside it; see <code>LOG.md</code>) and its section below is removed with it. A new <code>rtl/quadra_ras.sv</code> (return-address stack) has been added below. <code>rtl/quadra_if.sv</code>'s section below is fully up to date, reflecting the BUG-008 fix (next-PC mux priority swapped so EX wins over ID; see <code>BUGS.md</code>). Several other files have since grown past what's shown here &mdash; <code>quadra_pkg.sv</code>, <code>quadra_top.sv</code>, <code>quadra_id.sv</code>, <code>quadra_ex.sv</code>, <code>quadra_mem.sv</code>, <code>isa.py</code>, and <code>hazards.py</code> all gained real lines (memory-ordering relaxation, branch prediction) that this guide's line-by-line walkthrough does not yet cover for those files; treat their sections below as accurate only up to the line counts shown.</p>
+<p class="scope-note" style="margin-top:0.6em;"><strong>Known gap (2026-12-19).</strong> <code>relaxed_packer.py</code> has been removed from the repo (archived outside it; see <code>LOG.md</code>) and its section below is removed with it. A new <code>rtl/quadra_ras.sv</code> (return-address stack) has been added below. <code>rtl/quadra_if.sv</code>'s section below is fully up to date, reflecting the BUG-008 fix (next-PC mux priority swapped so EX wins over ID; see <code>BUGS.md</code>). <code>rtl/quadra_mem.sv</code>'s section below is also now fully up to date, reflecting the 2026-12-18 byte-range store-to-load/store-to-store forwarding network (<code>resolve_byte()</code>/<code>load_word_fwd()</code>) -- previously stale here since before that network was added. Several other files have since grown past what's shown here &mdash; <code>quadra_pkg.sv</code>, <code>quadra_top.sv</code>, <code>quadra_id.sv</code>, <code>quadra_ex.sv</code>, <code>isa.py</code>, and <code>hazards.py</code> all gained real lines (memory-ordering relaxation, branch prediction) that this guide's line-by-line walkthrough does not yet cover for those files; treat their sections below as accurate only up to the line counts shown.</p>
 </div>
 </div>
 
@@ -1197,7 +1197,7 @@
 
 <section class="file-section" id="rtl-quadra_mem">
 <h3 class="file-title">rtl/quadra_mem.sv</h3>
-<p class="file-role">The 4 generic read/write data-memory ports, load sign/zero-extension by width, synchronous store writes.</p>
+<p class="file-role">The 4 generic read/write data-memory ports, load sign/zero-extension by width, synchronous store writes, and (2026-12-18) a byte-range-aware store-to-load/store-to-store forwarding network -- now exercised end-to-end by the full-pipeline benchmark suite via verif/adapter/quadra_top_adapter.sv's real <code>quadra_mem</code> instance, 2026-12-19.</p>
 <pre class="code">
 <span class="ln">   1</span> // =============================================================================
 <span class="ln">   2</span> // quadra_mem.sv
@@ -1210,99 +1210,179 @@
 <span class="ln">   9</span> // slot's own ALU (already computed in EX, Section 4); there are no
 <span class="ln">  10</span> // separate address-adder units.
 <span class="ln">  11</span> //
-<span class="ln">  12</span> // Per Section 5: "no same-cycle cross-port address comparison at all --
-<span class="ln">  13</span> // no extra comparator hardware, no read-first/write-first mux." The
-<span class="ln">  14</span> // packer guarantees no two memory-class slots in a bundle alias
-<span class="ln">  15</span> // (Section 5 / Section 7 invariant 6); if that contract were ever
-<span class="ln">  16</span> // violated, behavior here is intentionally don't-care (the 4 stores
-<span class="ln">  17</span> // below simply apply in fixed slot order 0..3 within one synchronous
-<span class="ln">  18</span> // process -- deterministic in simulation, but not a hazard check).
-<span class="ln">  19</span> //
-<span class="ln">  20</span> // SPEC.md specifies the 4 ports only as an interface; the byte-addressed
-<span class="ln">  21</span> // array here is a self-contained behavioural stand-in for lint/elaboration
-<span class="ln">  22</span> // purposes, not a spec requirement.
-<span class="ln">  23</span> // =============================================================================
-<span class="ln">  24</span> 
-<span class="ln">  25</span> import quadra_pkg::*;  // shared types
-<span class="ln">  26</span> 
-<span class="ln">  27</span> module quadra_mem #(  // the MEM stage module, parameterized by memory size
-<span class="ln">  28</span>   parameter int MEM_BYTES = 65536  // data-memory size in bytes (default 64KiB)
-<span class="ln">  29</span> ) (
-<span class="ln">  30</span>   input  logic      clk,
-<span class="ln">  31</span>   input  logic      rst_n,
-<span class="ln">  32</span> 
-<span class="ln">  33</span>   input  slot_ex_t  slot_e [NSLOT],   // from EX/MEM latch  // from EX/MEM latch
-<span class="ln">  34</span>   output slot_wb_t  slot_w [NSLOT]    // to MEM/WB latch
-<span class="ln">  35</span> );
-<span class="ln">  36</span> 
-<span class="ln">  37</span>   localparam int AW = $clog2(MEM_BYTES);  // number of address bits needed to index MEM_BYTES bytes
-<span class="ln">  38</span> 
-<span class="ln">  39</span>   logic [7:0] mem [MEM_BYTES];  // byte-addressed data memory array
-<span class="ln">  40</span> 
-<span class="ln">  41</span>   // ---- combinational load read, one per port (M0-M3) ----
-<span class="ln">  42</span>   function automatic logic [XLEN-1:0] load_word(logic [XLEN-1:0] addr, logic [2:0] funct3);  // reads 4 bytes starting at addr, then applies width/sign handling per funct3
-<span class="ln">  43</span>     logic [AW-1:0] a;
-<span class="ln">  44</span>     logic [31:0]   raw;
-<span class="ln">  45</span>     a   = addr[AW-1:0];  // truncate to the memory's actual address width
-<span class="ln">  46</span>     raw = {mem[a+3], mem[a+2], mem[a+1], mem[a]};  // assemble 4 little-endian bytes into one 32-bit word, regardless of the actual load width
-<span class="ln">  47</span>     unique case (funct3)
-<span class="ln">  48</span>       3'b000:  load_word = {{24{raw[7]}},  raw[7:0]};   // LB  (sign-extend)
-<span class="ln">  49</span>       3'b001:  load_word = {{16{raw[15]}}, raw[15:0]};  // LH  (sign-extend)
-<span class="ln">  50</span>       3'b010:  load_word = raw;                          // LW
-<span class="ln">  51</span>       3'b100:  load_word = {24'b0, raw[7:0]};            // LBU
-<span class="ln">  52</span>       3'b101:  load_word = {16'b0, raw[15:0]};           // LHU
-<span class="ln">  53</span>       default: load_word = raw;
-<span class="ln">  54</span>     endcase
-<span class="ln">  55</span>   endfunction
+<span class="ln">  12</span> // Intra-bundle memory-hazard resolution -- a hardware/software split
+<span class="ln">  13</span> // (updated 2026-12-18, LOG.md; see packer/packer/hazards.py):
+<span class="ln">  14</span> //   - WAW (two+ stores to overlapping/identical bytes, same bundle):
+<span class="ln">  15</span> //     HARDWARE-RESOLVED. The store loop below applies in fixed slot
+<span class="ln">  16</span> //     order 0..3, one synchronous process, per-BYTE non-blocking
+<span class="ln">  17</span> //     assignment -- Verilog's "last NBA to a given array element wins"
+<span class="ln">  18</span> //     semantics mean the highest-slot-index (= latest-in-program-order)
+<span class="ln">  19</span> //     store's byte always wins per touched byte, even under partial
+<span class="ln">  20</span> //     overlap. This was already true by construction; it is now a
+<span class="ln">  21</span> //     documented, tested guarantee instead of an accidental "don't care".
+<span class="ln">  22</span> //   - RAW (a load in the same bundle as an earlier-slot store to an
+<span class="ln">  23</span> //     overlapping address): HARDWARE-RESOLVED, by resolve_byte() below --
+<span class="ln">  24</span> //     a genuine store-to-load forwarding network, byte-range aware
+<span class="ln">  25</span> //     (handles partial sub-word overlap, not just exact-address match),
+<span class="ln">  26</span> //     scanning only slots *older* than the requesting load (lower slot
+<span class="ln">  27</span> //     index = earlier in program order, Section 1).
+<span class="ln">  28</span> //   - WAR (a load in the same bundle as a LATER-slot store to an
+<span class="ln">  29</span> //     overlapping address): NOT hardware-resolved, and cannot be cheaply
+<span class="ln">  30</span> //     made so. `mem[]` is a plain array with a synchronous (NBA) write
+<span class="ln">  31</span> //     and a combinational read of the same storage -- that is a
+<span class="ln">  32</span> //     write-first/write-through memory: by the time any reader's result
+<span class="ln">  33</span> //     is latched at the end of this cycle, the storage already reflects
+<span class="ln">  34</span> //     every store that touched it THIS cycle, regardless of which slot
+<span class="ln">  35</span> //     issued the read. There is no "this load is older, so it still sees
+<span class="ln">  36</span> //     the pre-bundle value" behavior without separately staging/capturing
+<span class="ln">  37</span> //     the old data per address -- real extra hardware this project does
+<span class="ln">  38</span> //     not build. The packer therefore still has to prevent exactly this
+<span class="ln">  39</span> //     one ordering (a load at a lower slot index than a possibly-
+<span class="ln">  40</span> //     overlapping-address store); see has_bundle_conflict() in
+<span class="ln">  41</span> //     packer/packer/hazards.py, which now only blocks this one direction
+<span class="ln">  42</span> //     instead of any same-bundle memory pairing.
+<span class="ln">  43</span> //
+<span class="ln">  44</span> // SPEC.md specifies the 4 ports only as an interface; the byte-addressed
+<span class="ln">  45</span> // array here is a self-contained behavioural stand-in for lint/elaboration
+<span class="ln">  46</span> // purposes, not a spec requirement.
+<span class="ln">  47</span> // =============================================================================
+<span class="ln">  48</span> 
+<span class="ln">  49</span> import quadra_pkg::*;
+<span class="ln">  50</span> 
+<span class="ln">  51</span> module quadra_mem #(
+<span class="ln">  52</span>   parameter int MEM_BYTES = 65536
+<span class="ln">  53</span> ) (
+<span class="ln">  54</span>   input  logic      clk,
+<span class="ln">  55</span>   input  logic      rst_n,
 <span class="ln">  56</span> 
-<span class="ln">  57</span>   // ---- synchronous store writes, all 4 ports in one process to avoid
-<span class="ln">  58</span>   //      multi-driver conflicts on the shared array (Section 5: no
-<span class="ln">  59</span>   //      hardware hazard check -- fixed slot-order resolution is simply
-<span class="ln">  60</span>   //      one legal "don't care" outcome if the packer contract is ever
-<span class="ln">  61</span>   //      violated) ----
-<span class="ln">  62</span>   always_ff @(posedge clk) begin  // no reset needed -- data memory contents are architecturally don't-care at reset (SPEC.md "Clocking & reset")
-<span class="ln">  63</span>     for (int s = 0; s &lt; NSLOT; s++) begin  // check all 4 slots every cycle; only stores actually write
-<span class="ln">  64</span>       if (slot_e[s].is_store) begin
-<span class="ln">  65</span>         logic [AW-1:0] a;
-<span class="ln">  66</span>         a = slot_e[s].result[AW-1:0];  // the store address, computed by this slot's own ALU back in EX
-<span class="ln">  67</span>         unique case (slot_e[s].funct3)
-<span class="ln">  68</span>           3'b000: begin // SB
-<span class="ln">  69</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];  // store byte: only the low byte is written
-<span class="ln">  70</span>           end
-<span class="ln">  71</span>           3'b001: begin // SH
-<span class="ln">  72</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];
-<span class="ln">  73</span>             mem[a+1] &lt;= slot_e[s].store_data[15:8];  // store halfword: low 2 bytes written
-<span class="ln">  74</span>           end
-<span class="ln">  75</span>           3'b010: begin // SW
-<span class="ln">  76</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];
-<span class="ln">  77</span>             mem[a+1] &lt;= slot_e[s].store_data[15:8];
-<span class="ln">  78</span>             mem[a+2] &lt;= slot_e[s].store_data[23:16];
-<span class="ln">  79</span>             mem[a+3] &lt;= slot_e[s].store_data[31:24];  // store word: all 4 bytes written, little-endian
-<span class="ln">  80</span>           end
-<span class="ln">  81</span>           default: ;
-<span class="ln">  82</span>         endcase
-<span class="ln">  83</span>       end
-<span class="ln">  84</span>     end
-<span class="ln">  85</span>   end
-<span class="ln">  86</span> 
-<span class="ln">  87</span>   // ---- per-port result into the MEM/WB latch ----
-<span class="ln">  88</span>   // Load latency = 2 cycles total: address computed in EX, data available
-<span class="ln">  89</span>   // at the end of this MEM stage (Section 5), i.e. ready for the MEM/WB
-<span class="ln">  90</span>   // latch. ALU-class results pass through unchanged (Section 4: "WB-&gt;EX
-<span class="ln">  91</span>   // forward... ALU results passed through unchanged").
-<span class="ln">  92</span>   always_comb begin  // build each slot's MEM/WB latch input
-<span class="ln">  93</span>     for (int s = 0; s &lt; NSLOT; s++) begin
-<span class="ln">  94</span>       slot_w[s].valid     = slot_e[s].valid;
-<span class="ln">  95</span>       slot_w[s].rd_addr   = slot_e[s].rd_addr;
-<span class="ln">  96</span>       slot_w[s].reg_write = slot_e[s].reg_write;
-<span class="ln">  97</span>       slot_w[s].data      = slot_e[s].is_load ? load_word(slot_e[s].result, slot_e[s].funct3)  // a load's data comes from the memory read just performed above
-<span class="ln">  98</span>                                                : slot_e[s].result;  // anything else (ALU result, or an address for a store, which WB ignores) passes through unchanged
-<span class="ln">  99</span>     end
-<span class="ln"> 100</span>   end
-<span class="ln"> 101</span> 
-<span class="ln"> 102</span> endmodule : quadra_mem  // closes the quadra_mem module
+<span class="ln">  57</span>   input  slot_ex_t  slot_e [NSLOT],   // from EX/MEM latch
+<span class="ln">  58</span>   output slot_wb_t  slot_w [NSLOT]    // to MEM/WB latch
+<span class="ln">  59</span> );
+<span class="ln">  60</span> 
+<span class="ln">  61</span>   localparam int AW = $clog2(MEM_BYTES);
+<span class="ln">  62</span> 
+<span class="ln">  63</span>   logic [7:0] mem [MEM_BYTES];
+<span class="ln">  64</span> 
+<span class="ln">  65</span>   // Access width in bytes for a given load/store funct3 (LB/SB=1,
+<span class="ln">  66</span>   // LH/SH=2, LW/SW=4 -- LBU/LHU share the load-only funct3 codes 100/101,
+<span class="ln">  67</span>   // same widths as LB/LH).
+<span class="ln">  68</span>   function automatic int mem_size_bytes(logic [2:0] funct3);
+<span class="ln">  69</span>     unique case (funct3)
+<span class="ln">  70</span>       3'b000, 3'b100: mem_size_bytes = 1;
+<span class="ln">  71</span>       3'b001, 3'b101: mem_size_bytes = 2;
+<span class="ln">  72</span>       default:        mem_size_bytes = 4;
+<span class="ln">  73</span>     endcase
+<span class="ln">  74</span>   endfunction
+<span class="ln">  75</span> 
+<span class="ln">  76</span>   // Resolve one byte for a load issued by `requesting_slot`: scan every
+<span class="ln">  77</span>   // *older* slot (s &lt; requesting_slot, i.e. earlier in program order,
+<span class="ln">  78</span>   // Section 1) for a store whose byte range covers this address; the
+<span class="ln">  79</span>   // nearest (highest-index) such store wins (ascending scan + overwrite-
+<span class="ln">  80</span>   // on-match naturally implements "last/nearest match wins", same trick
+<span class="ln">  81</span>   // the store-commit loop below relies on). No match -&gt; fall back to the
+<span class="ln">  82</span>   // pre-bundle array value. This is the store-to-load forwarding network
+<span class="ln">  83</span>   // described in the file header: byte-range aware, so a load that only
+<span class="ln">  84</span>   // partially overlaps an earlier store's bytes gets a correct per-byte
+<span class="ln">  85</span>   // merge of forwarded and stale-array bytes.
+<span class="ln">  86</span>   function automatic logic [7:0] resolve_byte(
+<span class="ln">  87</span>     logic [31:0] b,
+<span class="ln">  88</span>     int          requesting_slot,
+<span class="ln">  89</span>     slot_ex_t    slot_e_in [NSLOT]
+<span class="ln">  90</span>   );
+<span class="ln">  91</span>     logic [31:0] sa;
+<span class="ln">  92</span>     int          ssz;
+<span class="ln">  93</span>     resolve_byte = mem[b[AW-1:0]];
+<span class="ln">  94</span>     for (int s = 0; s &lt; requesting_slot; s++) begin
+<span class="ln">  95</span>       if (slot_e_in[s].is_store) begin
+<span class="ln">  96</span>         sa  = 32'(slot_e_in[s].result[AW-1:0]);
+<span class="ln">  97</span>         ssz = mem_size_bytes(slot_e_in[s].funct3);
+<span class="ln">  98</span>         if (b &gt;= sa &amp;&amp; b &lt; sa + 32'(ssz)) begin
+<span class="ln">  99</span>           resolve_byte = slot_e_in[s].store_data[8*(b - sa) +: 8];
+<span class="ln"> 100</span>         end
+<span class="ln"> 101</span>       end
+<span class="ln"> 102</span>     end
+<span class="ln"> 103</span>   endfunction
+<span class="ln"> 104</span> 
+<span class="ln"> 105</span>   // ---- combinational load read, one per port (M0-M3), forwarding-aware ----
+<span class="ln"> 106</span>   function automatic logic [XLEN-1:0] load_word_fwd(
+<span class="ln"> 107</span>     int          requesting_slot,
+<span class="ln"> 108</span>     logic [31:0] addr,
+<span class="ln"> 109</span>     logic [2:0]  funct3,
+<span class="ln"> 110</span>     slot_ex_t    slot_e_in [NSLOT]
+<span class="ln"> 111</span>   );
+<span class="ln"> 112</span>     logic [AW-1:0] a;
+<span class="ln"> 113</span>     logic [31:0]   raw;
+<span class="ln"> 114</span>     a   = addr[AW-1:0];
+<span class="ln"> 115</span>     raw = {resolve_byte(32'(a) + 3, requesting_slot, slot_e_in),
+<span class="ln"> 116</span>            resolve_byte(32'(a) + 2, requesting_slot, slot_e_in),
+<span class="ln"> 117</span>            resolve_byte(32'(a) + 1, requesting_slot, slot_e_in),
+<span class="ln"> 118</span>            resolve_byte(32'(a),     requesting_slot, slot_e_in)};
+<span class="ln"> 119</span>     unique case (funct3)
+<span class="ln"> 120</span>       3'b000:  load_word_fwd = {{24{raw[7]}},  raw[7:0]};   // LB  (sign-extend)
+<span class="ln"> 121</span>       3'b001:  load_word_fwd = {{16{raw[15]}}, raw[15:0]};  // LH  (sign-extend)
+<span class="ln"> 122</span>       3'b010:  load_word_fwd = raw;                          // LW
+<span class="ln"> 123</span>       3'b100:  load_word_fwd = {24'b0, raw[7:0]};            // LBU
+<span class="ln"> 124</span>       3'b101:  load_word_fwd = {16'b0, raw[15:0]};           // LHU
+<span class="ln"> 125</span>       default: load_word_fwd = raw;
+<span class="ln"> 126</span>     endcase
+<span class="ln"> 127</span>   endfunction
+<span class="ln"> 128</span> 
+<span class="ln"> 129</span>   // ---- synchronous store writes, all 4 ports in one process to avoid
+<span class="ln"> 130</span>   //      multi-driver conflicts on the shared array. Per-byte, fixed
+<span class="ln"> 131</span>   //      slot-order (0..3) non-blocking assignment: when two+ stores in
+<span class="ln"> 132</span>   //      the same bundle touch the same byte, Verilog's "last NBA to a
+<span class="ln"> 133</span>   //      variable wins" semantics make the highest-slot-index (latest in
+<span class="ln"> 134</span>   //      program order, Section 1) store's byte the one that commits --
+<span class="ln"> 135</span>   //      the correct WAW resolution, now a documented guarantee (see the
+<span class="ln"> 136</span>   //      file header), not an accidental don't-care ----
+<span class="ln"> 137</span>   always_ff @(posedge clk) begin
+<span class="ln"> 138</span>     for (int s = 0; s &lt; NSLOT; s++) begin
+<span class="ln"> 139</span>       if (slot_e[s].is_store) begin
+<span class="ln"> 140</span>         logic [AW-1:0] a;
+<span class="ln"> 141</span>         a = slot_e[s].result[AW-1:0];
+<span class="ln"> 142</span>         unique case (slot_e[s].funct3)
+<span class="ln"> 143</span>           3'b000: begin // SB
+<span class="ln"> 144</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];
+<span class="ln"> 145</span>           end
+<span class="ln"> 146</span>           3'b001: begin // SH
+<span class="ln"> 147</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];
+<span class="ln"> 148</span>             mem[a+1] &lt;= slot_e[s].store_data[15:8];
+<span class="ln"> 149</span>           end
+<span class="ln"> 150</span>           3'b010: begin // SW
+<span class="ln"> 151</span>             mem[a]   &lt;= slot_e[s].store_data[7:0];
+<span class="ln"> 152</span>             mem[a+1] &lt;= slot_e[s].store_data[15:8];
+<span class="ln"> 153</span>             mem[a+2] &lt;= slot_e[s].store_data[23:16];
+<span class="ln"> 154</span>             mem[a+3] &lt;= slot_e[s].store_data[31:24];
+<span class="ln"> 155</span>           end
+<span class="ln"> 156</span>           default: ;
+<span class="ln"> 157</span>         endcase
+<span class="ln"> 158</span>       end
+<span class="ln"> 159</span>     end
+<span class="ln"> 160</span>   end
+<span class="ln"> 161</span> 
+<span class="ln"> 162</span>   // ---- per-port result into the MEM/WB latch ----
+<span class="ln"> 163</span>   // Load latency = 2 cycles total: address computed in EX, data available
+<span class="ln"> 164</span>   // at the end of this MEM stage (Section 5), i.e. ready for the MEM/WB
+<span class="ln"> 165</span>   // latch. ALU-class results pass through unchanged (Section 4: "WB-&gt;EX
+<span class="ln"> 166</span>   // forward... ALU results passed through unchanged"). Each load's own
+<span class="ln"> 167</span>   // slot index `s` is passed to load_word_fwd so it only ever forwards
+<span class="ln"> 168</span>   // from an *older* same-bundle store (lower slot index) -- see
+<span class="ln"> 169</span>   // resolve_byte above.
+<span class="ln"> 170</span>   always_comb begin
+<span class="ln"> 171</span>     for (int s = 0; s &lt; NSLOT; s++) begin
+<span class="ln"> 172</span>       slot_w[s].valid     = slot_e[s].valid;
+<span class="ln"> 173</span>       slot_w[s].rd_addr   = slot_e[s].rd_addr;
+<span class="ln"> 174</span>       slot_w[s].reg_write = slot_e[s].reg_write;
+<span class="ln"> 175</span>       slot_w[s].data      = slot_e[s].is_load
+<span class="ln"> 176</span>                              ? load_word_fwd(s, slot_e[s].result, slot_e[s].funct3, slot_e)
+<span class="ln"> 177</span>                              : slot_e[s].result;
+<span class="ln"> 178</span>     end
+<span class="ln"> 179</span>   end
+<span class="ln"> 180</span> 
+<span class="ln"> 181</span> endmodule : quadra_mem
 </pre>
 </section>
+
 
 <section class="file-section" id="rtl-quadra_wb">
 <h3 class="file-title">rtl/quadra_wb.sv</h3>

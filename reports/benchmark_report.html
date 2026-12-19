@@ -71,7 +71,11 @@
   <div class="summary-banner" style="background:var(--card-bg); color:var(--fg); border:1px solid var(--border);">
     <span>Best speedup: <strong>matmul2x2, 3.75×</strong></span>
     <span style="color:var(--muted);">·</span>
-    <span>Worst speedup: <strong>median (real compiled C), 1.96×</strong></span>
+    <span>Worst speedup: <strong>median (real compiled C), 2.12×</strong></span>
+  </div>
+
+  <div class="note">
+    <strong>Updated again, 2026-12-19 — register WAR/WAW relaxation.</strong> SPEC.md Section 7 invariant 1 now excludes only RAW within a bundle; same-bundle WAR and WAW are hardware-resolved (<code>quadra_regfile.sv</code>'s write-port loop and <code>quadra_id.sv</code>'s <code>WB→D</code> bypass mux both already picked the highest-slot-index writer by construction -- this is a packer/spec-text change, not an RTL change). The 7 fully-unrolled, independent-register kernels are unchanged -- nothing to exploit. The other 11 got measurably denser schedules: <code>median</code> 58→49 bundles (119→110 cycles), <code>vvadd_loop</code> 25→24 (240→208), <code>dot_loop</code> 27→26 (209→208), <code>fir_loop</code> 31→30 (899→883), <code>matmul_loop</code> 40→38 (1678→1641), <code>rsort</code> 251→242 (48,518→45,446), <code>multiply</code> 116→112 (19,821→19,620), <code>towers</code> 247→233 (9,066→8,312), <code>qsort</code> 178→170 (39,315→36,123), <code>crc32</code> 51→46 (80,046→77,995), <code>md5sum</code> 205→190 (39,536→33,384, the largest single win, -15.6%). All 18 kernels still pass their own correctness checks (baseline untouched, so every baseline cycle count and every speedup's denominator is identical to the previous re-measurement below).
   </div>
 
   <div class="note">
@@ -101,19 +105,19 @@
   </div>
 
   <div class="note">
-    <strong>A fourth, more honest adversary: real compiled C.</strong> All 7 kernels above are hand-written and (except the branch-free ones) carefully unrolled — not at all how a compiler shapes code. <code>median</code> is <code>riscv-tests</code>' real median-filter kernel (BSD-3-Clause), compiled standalone with <code>riscv64-unknown-elf-gcc -O1 -march=rv32im -mabi=ilp32</code> and translated from GCC's pseudo-op dialect straight into the packer's input IR (<code>verif/bench/gcc_asm_import.py</code>) — genuine compiler register allocation, genuine nested data-dependent branches, and genuine backward branches forming its loop back-edge (the first kernel in this suite to exercise QUADRA's backward-branch predictor, <code>SPEC.md</code> §8, with real compiler output rather than a hand-placed directed test). <strong>This is the actual worst case, by a wide margin: 1.96×</strong> — QUADRA cycles=119 for the kernel's own 50 bundles (57 instructions, excluding the register-dump tail — packed only 1.14-wide on average, far below any hand-written kernel), baseline cycles=233 (a +176 overhead over the same 57 instructions, dwarfing every other kernel's overhead). Branch-heavy, data-dependent, compiler-shaped code is where QUADRA's advantage shrinks the most — neither memory-boundedness nor pure dependency-chain depth came close to showing this on their own.
+    <strong>A fourth, more honest adversary: real compiled C.</strong> All 7 kernels above are hand-written and (except the branch-free ones) carefully unrolled — not at all how a compiler shapes code. <code>median</code> is <code>riscv-tests</code>' real median-filter kernel (BSD-3-Clause), compiled standalone with <code>riscv64-unknown-elf-gcc -O1 -march=rv32im -mabi=ilp32</code> and translated from GCC's pseudo-op dialect straight into the packer's input IR (<code>verif/bench/gcc_asm_import.py</code>) — genuine compiler register allocation, genuine nested data-dependent branches, and genuine backward branches forming its loop back-edge (the first kernel in this suite to exercise QUADRA's backward-branch predictor, <code>SPEC.md</code> §8, with real compiler output rather than a hand-placed directed test). <strong>This is the actual worst case, by a wide margin: 2.12×</strong> — QUADRA cycles=110 for the kernel's own 41 bundles (57 instructions, excluding the register-dump tail — packed only 1.39-wide on average, far below any hand-written kernel), baseline cycles=233 (a +176 overhead over the same 57 instructions, dwarfing every other kernel's overhead). Branch-heavy, data-dependent, compiler-shaped code is where QUADRA's advantage shrinks the most — neither memory-boundedness nor pure dependency-chain depth came close to showing this on their own.
   </div>
 
   <div class="note">
     <strong>A fifth adversary group: more realistic compiled-C loop kernels, not just fully unrolled.</strong> <code>median</code> above is a real compiled leaf function, but the other 7 are still hand-written and fully unrolled at a tiny, hand-picked N — the single best case for a static scheduler. <code>verif/bench/c_loop_kernels.py</code> adds the same four computations (vector add, dot product, FIR, matrix multiply) written as plain C loops with a real <em>runtime</em> trip count — compiled standalone (<code>riscv64-unknown-elf-gcc 13.2.0 -S -O1 -march=rv32im -mabi=ilp32</code>), carried over unmodified from the sibling QUADRA Ultra (out-of-order) project's own benchmark suite, where they were built specifically to be more realistic than this project's own fully-unrolled set: a single loop body executed N=32 (vector add, dot product), 16-output/8-tap (FIR), or 6×6 (matrix multiply) times, rather than N unrolled copies. <code>matmul_loop</code> is also the first kernel in this suite with a real stack frame (<code>addi sp,sp,-16</code> / <code>sw s0,12(sp)</code> to save a callee-saved register across its own inner loop) — genuine compiler-generated function-call overhead on top of the loop itself.
     <br><br>
-    Speedups land at <strong>2.40×-2.78×</strong> — worse than every hand-written/unrolled kernel (3.00×-3.75×) but noticeably better than <code>median</code>'s 1.96×. That ordering makes sense: each of these four has exactly <em>one</em> backward-taken loop-closing branch, predicted correctly on every iteration but the last (so the mispredict cost is paid once, not repeatedly), whereas <code>median</code> has real nested, data-dependent conditional branches inside its loop body as well. Real loop overhead (induction-variable increments, the bound check, the one branch) still costs real cycles every iteration that a hand-unrolled kernel never pays at all — see the analysis below.
+    Speedups land at <strong>2.67×-2.79×</strong> — worse than every hand-written/unrolled kernel (3.00×-3.75×) but noticeably better than <code>median</code>'s 2.12×. That ordering makes sense: each of these four has exactly <em>one</em> backward-taken loop-closing branch, predicted correctly on every iteration but the last (so the mispredict cost is paid once, not repeatedly), whereas <code>median</code> has real nested, data-dependent conditional branches inside its loop body as well. Real loop overhead (induction-variable increments, the bound check, the one branch) still costs real cycles every iteration that a hand-unrolled kernel never pays at all — see the analysis below.
   </div>
 
   <div class="note">
     <strong>A sixth adversary group: whole compiled programs, not just one function.</strong> Every kernel above — even <code>median</code> and the 4 loop kernels — is still a single translated function spliced into a hand-written driver. <code>verif/bench/rvtests_kernels.py</code> adds 4 of <code>riscv-tests</code>' own benchmark <em>programs</em> (<code>benchmarks/</code>, BSD-3-Clause, the same suite <code>median</code> came from): <strong>qsort</strong> (quicksort, recursive), <strong>rsort</strong> (radix sort, iterative), <strong>towers</strong> (recursive Towers of Hanoi over linked lists), and <strong>multiply</strong> (software multiply — shift-and-add, deliberately <em>not</em> using the <code>MUL</code> instruction). Each is its own compiled C source plus the suite's own <code>mem.c</code> (for <code>memcpy</code>/<code>memset</code>) linked together by a small mini-linker (<code>verif/bench/c_import.py</code>) that resolves real global-data placement and <code>%hi</code>/<code>%lo</code>/<code>la</code>/<code>call</code>/<code>tail</code> relocations — the first kernels in this suite with more than one compiled translation unit and with real linked global data, not just a function's own locals. Carried over unmodified from the sibling QUADRA Ultra project's own <code>verif/xbench/</code> (its <code>RVTESTS_PLAN.md</code> fixed the exact programs/inputs/exclusions in advance — FP and multi-core benchmarks in the same suite are excluded since neither core has FP or multiple cores). Inputs: <code>qsort</code>/<code>rsort</code> sort the first 512 of the suite's 2048-element dataset; <code>towers</code> runs the suite's own default (7 discs); <code>multiply</code> runs the suite's own 100-element dataset.
     <br><br>
-    Speedups: <strong><code>rsort</code> 3.19×</strong>, <code>multiply</code> 2.85×, <code>towers</code> 2.26×, <code>qsort</code> 2.04× — none set a new best or worst (<code>matmul2x2</code> 3.75× and <code>median</code> 1.96× still hold across all 16), but they split into two clear bands that line up with recursion, not program size: <code>qsort</code> and <code>towers</code> are genuinely <strong>recursive</strong> (quicksort's partition calls itself; Hanoi's move calls itself) and land near 2×, while <code>rsort</code> and <code>multiply</code> are <strong>iterative</strong> (radix sort's passes, the shift-and-add loop) and land at 2.85×-3.2×, within reach of the hand-written kernels' own range. (<code>towers</code> and <code>qsort</code> both gained some ground since the hand-written/unrolled-era figures above were first measured: a return-address-stack predictor now redirects their recursive-call returns early, see <code>reports/return_address_stack_study.html</code>, and a byte-range memory-ordering relaxation lets the packer bundle some of their recursive traffic more densely — <code>rsort</code>/<code>multiply</code> didn't benefit from the latter, which is why only <code>towers</code>/<code>qsort</code> moved on the bundle count in the table above, not just on cycles.) Every recursive call is a <code>JAL</code>/<code>JALR</code> that QUADRA must dispatch alone in its own bundle (<code>SPEC.md</code> §4) plus real register-spill <code>SW</code>/<code>LW</code> pairs around it to save/restore caller state — overhead a straight-line loop never pays, and overhead that compounds with call depth in a way a single loop's one backward branch does not.
+    Speedups: <strong><code>rsort</code> 3.41×</strong>, <code>multiply</code> 2.87×, <code>towers</code> 2.47×, <code>qsort</code> 2.22× — none set a new best or worst (<code>matmul2x2</code> 3.75× and <code>median</code> 2.12× still hold across all 16), but they split into two clear bands that line up with recursion, not program size: <code>qsort</code> and <code>towers</code> are genuinely <strong>recursive</strong> (quicksort's partition calls itself; Hanoi's move calls itself) and land near 2×, while <code>rsort</code> and <code>multiply</code> are <strong>iterative</strong> (radix sort's passes, the shift-and-add loop) and land at 2.87×-3.41×, within reach of the hand-written kernels' own range. (<code>towers</code> and <code>qsort</code> gained ground earlier from the RAS predictor and the 2026-12-18 memory-ordering relaxation, as described when those were measured. This round's register WAR/WAW relaxation (SPEC.md Section 7 invariant 1, 2026-12-19) moved the bundle count on all four — <code>rsort</code>/<code>multiply</code> for the first time, <code>towers</code>/<code>qsort</code> further still — because recursive call/return sequences and the register-spill <code>SW</code>/<code>LW</code> pairs around them reuse scratch registers across otherwise-independent operations, exactly the pattern this relaxation lets the packer co-bundle.) Every recursive call is a <code>JAL</code>/<code>JALR</code> that QUADRA must dispatch alone in its own bundle (<code>SPEC.md</code> §4) plus real register-spill <code>SW</code>/<code>LW</code> pairs around it to save/restore caller state — overhead a straight-line loop never pays, and overhead that compounds with call depth in a way a single loop's one backward branch does not.
   </div>
 
   <h2>Cycle count — lower is faster (hand-written/unrolled kernels)</h2>
@@ -181,10 +185,10 @@
     <div class="chart-row">
       <div class="kname">median (C)</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:51.1%">119</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:47.2%">110</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:100%">233</div></div>
       </div>
-      <div class="speedup">1.96×</div>
+      <div class="speedup">2.12×</div>
     </div>
   </div>
 
@@ -200,34 +204,34 @@
     <div class="chart-row">
       <div class="kname">vvadd_loop</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:5.5%">240</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:4.8%">208</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:13.2%">576</div></div>
       </div>
-      <div class="speedup">2.40×</div>
+      <div class="speedup">2.77×</div>
     </div>
     <div class="chart-row">
       <div class="kname">dot_loop</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:4.8%">209</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:4.8%">208</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:13.3%">580</div></div>
       </div>
-      <div class="speedup">2.78×</div>
+      <div class="speedup">2.79×</div>
     </div>
     <div class="chart-row">
       <div class="kname">fir_loop</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:20.5%">899</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:20.2%">883</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:55.7%">2436</div></div>
       </div>
-      <div class="speedup">2.71×</div>
+      <div class="speedup">2.76×</div>
     </div>
     <div class="chart-row">
       <div class="kname">matmul_loop</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:38.3%">1678</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:37.5%">1641</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:100%">4377</div></div>
       </div>
-      <div class="speedup">2.61×</div>
+      <div class="speedup">2.67×</div>
     </div>
   </div>
 
@@ -243,34 +247,34 @@
     <div class="chart-row">
       <div class="kname">towers</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:5.9%">9,066</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:5.4%">8,312</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:13.2%">20,499</div></div>
       </div>
-      <div class="speedup">2.26×</div>
+      <div class="speedup">2.47×</div>
     </div>
     <div class="chart-row">
       <div class="kname">multiply</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:12.8%">19,821</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:12.7%">19,620</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:36.4%">56,415</div></div>
       </div>
-      <div class="speedup">2.85×</div>
+      <div class="speedup">2.87×</div>
     </div>
     <div class="chart-row">
       <div class="kname">qsort</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:25.4%">39,315</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:23.3%">36,123</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:51.9%">80,355</div></div>
       </div>
-      <div class="speedup">2.04×</div>
+      <div class="speedup">2.22×</div>
     </div>
     <div class="chart-row">
       <div class="kname">rsort</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:31.3%">48,518</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:29.3%">45,446</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:100%">154,934</div></div>
       </div>
-      <div class="speedup">3.19×</div>
+      <div class="speedup">3.41×</div>
     </div>
   </div>
 
@@ -286,18 +290,18 @@
     <div class="chart-row">
       <div class="kname">crc32</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:45.4%">80,046</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:44.2%">77,995</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:100%">176,442</div></div>
       </div>
-      <div class="speedup">2.20×</div>
+      <div class="speedup">2.26×</div>
     </div>
     <div class="chart-row">
       <div class="kname">md5sum</div>
       <div class="bar-group">
-        <div class="bar-track"><div class="bar-fill quadra" style="width:22.4%">39,536</div></div>
+        <div class="bar-track"><div class="bar-fill quadra" style="width:18.9%">33,384</div></div>
         <div class="bar-track"><div class="bar-fill base" style="width:53.0%">93,515</div></div>
       </div>
-      <div class="speedup">2.37×</div>
+      <div class="speedup">2.80×</div>
     </div>
   </div>
 
@@ -315,17 +319,17 @@
       <tr><td>memcpy <span class="cat">(N=16, pre-seeded src[])</span></td><td class="num"><strong>91.7%</strong></td><td class="num">69</td><td class="num">20</td><td class="num">14</td><td class="num">44</td><td class="num">3.14×</td><td class="status">MATCH</td></tr>
       <tr><td>independent_alu <span class="cat">(N=16, no loads)</span></td><td class="num">47.2%</td><td class="num">69</td><td class="num">19</td><td class="num">13</td><td class="num">40</td><td class="num">3.08×</td><td class="status">MATCH</td></tr>
       <tr><td>sequential_sum <span class="cat">(N=8, serial chain)</span></td><td class="num">48.6%</td><td class="num">70</td><td class="num">25</td><td class="num">19</td><td class="num">65</td><td class="num">3.42×</td><td class="status">MATCH</td></tr>
-      <tr style="background:color-mix(in srgb, var(--pass-bg) 55%, transparent);"><td>median <span class="cat">(N=8, real compiled C, riscv-tests)</span></td><td class="num">35.1%</td><td class="num">90</td><td class="num">58</td><td class="num">119</td><td class="num">233</td><td class="num"><strong>1.96× (worst)</strong></td><td class="status">MATCH</td></tr>
-      <tr><td>vvadd_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">16.7%</td><td class="num">57</td><td class="num">25</td><td class="num">240</td><td class="num">576</td><td class="num">2.40×</td><td class="status">MATCH</td></tr>
-      <tr><td>dot_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">15.4%</td><td class="num">59</td><td class="num">27</td><td class="num">209</td><td class="num">580</td><td class="num">2.78×</td><td class="status">MATCH</td></tr>
-      <tr><td>fir_loop <span class="cat">(16 outputs, 8 taps, real C loop)</span></td><td class="num">11.4%</td><td class="num">68</td><td class="num">31</td><td class="num">899</td><td class="num">2436</td><td class="num">2.71×</td><td class="status">MATCH</td></tr>
-      <tr><td>matmul_loop <span class="cat">(6×6 × 6×6, real C loop + stack frame)</span></td><td class="num">11.3%</td><td class="num">86</td><td class="num">40</td><td class="num">1678</td><td class="num">4377</td><td class="num">2.61×</td><td class="status">MATCH</td></tr>
-      <tr><td>rsort <span class="cat">(radix sort, 512 ints, riscv-tests)</span></td><td class="num">32.1%</td><td class="num">345</td><td class="num">251</td><td class="num">48,518</td><td class="num">154,934</td><td class="num">3.19×</td><td class="status">MATCH</td></tr>
-      <tr><td>multiply <span class="cat">(software multiply, 100 pairs, riscv-tests)</span></td><td class="num">29.2%</td><td class="num">187</td><td class="num">116</td><td class="num">19,821</td><td class="num">56,415</td><td class="num">2.85×</td><td class="status">MATCH</td></tr>
-      <tr><td>towers <span class="cat">(Hanoi, 7 discs, recursive, riscv-tests)</span></td><td class="num">34.8%</td><td class="num">335</td><td class="num">247</td><td class="num">9,066</td><td class="num">20,499</td><td class="num">2.26×</td><td class="status">MATCH</td></tr>
-      <tr><td>qsort <span class="cat">(quicksort, 512 ints, recursive, riscv-tests)</span></td><td class="num">30.5%</td><td class="num">256</td><td class="num">178</td><td class="num">39,315</td><td class="num">80,355</td><td class="num">2.04×</td><td class="status">MATCH</td></tr>
-      <tr><td>crc32 <span class="cat">(1024 bytes, real compiled C)</span></td><td class="num">14.8%</td><td class="num">87</td><td class="num">51</td><td class="num">80,046</td><td class="num">176,442</td><td class="num">2.20×</td><td class="status">MATCH</td></tr>
-      <tr><td>md5sum <span class="cat">(1000 bytes, real compiled C, Embench-iot)</span></td><td class="num">28.6%</td><td class="num">327</td><td class="num">205</td><td class="num">39,536</td><td class="num">93,515</td><td class="num">2.37×</td><td class="status">MATCH</td></tr>
+      <tr style="background:color-mix(in srgb, var(--pass-bg) 55%, transparent);"><td>median <span class="cat">(N=8, real compiled C, riscv-tests)</span></td><td class="num">35.1%</td><td class="num">90</td><td class="num">49</td><td class="num">110</td><td class="num">233</td><td class="num"><strong>2.12× (worst)</strong></td><td class="status">MATCH</td></tr>
+      <tr><td>vvadd_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">16.7%</td><td class="num">57</td><td class="num">24</td><td class="num">208</td><td class="num">576</td><td class="num">2.77×</td><td class="status">MATCH</td></tr>
+      <tr><td>dot_loop <span class="cat">(N=32, real C loop)</span></td><td class="num">15.4%</td><td class="num">59</td><td class="num">26</td><td class="num">208</td><td class="num">580</td><td class="num">2.79×</td><td class="status">MATCH</td></tr>
+      <tr><td>fir_loop <span class="cat">(16 outputs, 8 taps, real C loop)</span></td><td class="num">11.4%</td><td class="num">68</td><td class="num">30</td><td class="num">883</td><td class="num">2436</td><td class="num">2.76×</td><td class="status">MATCH</td></tr>
+      <tr><td>matmul_loop <span class="cat">(6×6 × 6×6, real C loop + stack frame)</span></td><td class="num">11.3%</td><td class="num">86</td><td class="num">38</td><td class="num">1641</td><td class="num">4377</td><td class="num">2.67×</td><td class="status">MATCH</td></tr>
+      <tr><td>rsort <span class="cat">(radix sort, 512 ints, riscv-tests)</span></td><td class="num">32.1%</td><td class="num">345</td><td class="num">242</td><td class="num">45,446</td><td class="num">154,934</td><td class="num">3.41×</td><td class="status">MATCH</td></tr>
+      <tr><td>multiply <span class="cat">(software multiply, 100 pairs, riscv-tests)</span></td><td class="num">29.2%</td><td class="num">187</td><td class="num">112</td><td class="num">19,620</td><td class="num">56,415</td><td class="num">2.87×</td><td class="status">MATCH</td></tr>
+      <tr><td>towers <span class="cat">(Hanoi, 7 discs, recursive, riscv-tests)</span></td><td class="num">34.8%</td><td class="num">335</td><td class="num">233</td><td class="num">8,312</td><td class="num">20,499</td><td class="num">2.47×</td><td class="status">MATCH</td></tr>
+      <tr><td>qsort <span class="cat">(quicksort, 512 ints, recursive, riscv-tests)</span></td><td class="num">30.5%</td><td class="num">256</td><td class="num">170</td><td class="num">36,123</td><td class="num">80,355</td><td class="num">2.22×</td><td class="status">MATCH</td></tr>
+      <tr><td>crc32 <span class="cat">(1024 bytes, real compiled C)</span></td><td class="num">14.8%</td><td class="num">87</td><td class="num">46</td><td class="num">77,995</td><td class="num">176,442</td><td class="num">2.26×</td><td class="status">MATCH</td></tr>
+      <tr><td>md5sum <span class="cat">(1000 bytes, real compiled C, Embench-iot)</span></td><td class="num">28.6%</td><td class="num">327</td><td class="num">190</td><td class="num">33,384</td><td class="num">93,515</td><td class="num">2.80×</td><td class="status">MATCH</td></tr>
     </tbody>
   </table>
   <div class="note">
@@ -346,11 +350,11 @@
     <br><br>
     Net effect: the two most <code>MUL</code>-dense kernels, <code>fir4</code> and <code>matmul2x2</code>, post the highest speedups (3.68×, 3.75×); <code>dot_product</code>, despite having the fewest instructions overall, still carries a real (if smaller) multiply tax on the baseline and lands at the lowest of the seven hand-written kernels (3.00×). Memory fraction and dependency-chain depth, the two things this benchmark set was deliberately built to stress, turned out not to move the needle nearly as much.
     <br><br>
-    <code>median</code> breaks the "+2 constant tail" pattern entirely, and that's the point of it: QUADRA's cycles − bundles jumps to <strong>+69</strong> (119 cycles for 50 bundles), not +2, because this is the first kernel with real conditional/backward branches in the measured code — some of the packer's own bundles get squashed and refetched on mispredict, a cost none of the seven straight-line/unrolled kernels above ever pay. The baseline absorbs a similarly outsized hit (+176 over its 57 instructions, vs. at most +33 on any hand-written kernel) for the same reason. Both costs are real; QUADRA's is proportionally larger because losing one mispredicted 4-wide bundle is a bigger relative loss than losing one scalar instruction — which is exactly why hand-unrolled, branch-free microkernels overstate QUADRA's advantage relative to how a compiler actually shapes code.
+    <code>median</code> breaks the "+2 constant tail" pattern entirely, and that's the point of it: QUADRA's cycles − bundles jumps to <strong>+69</strong> (110 cycles for 41 bundles), not +2, because this is the first kernel with real conditional/backward branches in the measured code — some of the packer's own bundles get squashed and refetched on mispredict, a cost none of the seven straight-line/unrolled kernels above ever pay. The baseline absorbs a similarly outsized hit (+176 over its 57 instructions, vs. at most +33 on any hand-written kernel) for the same reason. Both costs are real; QUADRA's is proportionally larger because losing one mispredicted 4-wide bundle is a bigger relative loss than losing one scalar instruction — which is exactly why hand-unrolled, branch-free microkernels overstate QUADRA's advantage relative to how a compiler actually shapes code.
     <br><br>
-    The four realistic loop kernels break the "+2 constant tail" pattern a different way: cycles − bundles is no longer close to a small constant <em>at all</em> (<strong>+215</strong> for <code>vvadd_loop</code>, +182/+868/+1638 for <code>dot_loop</code>/<code>fir_loop</code>/<code>matmul_loop</code>), because "bundles" here counts the static program once, but the loop body actually executes N/taps/6×6 times at runtime — unlike every fully-unrolled kernel above, where one pass through the bundle stream <em>is</em> the whole computation. Per-iteration overhead (the induction-variable <code>ADDI</code>s, the bound check, the one backward branch) is real work the packer still has to schedule every time around, and it's work a hand-unrolled version of the same computation would have paid once, at compile time, instead. That's the mechanical reason these four land below the hand-written kernels' speedup band: not more <code>MUL</code>s, not more memory traffic, but genuine loop-control overhead repeated N times that unrolling simply deletes.
+    The four realistic loop kernels break the "+2 constant tail" pattern a different way: cycles − bundles is no longer close to a small constant <em>at all</em> (<strong>+184</strong> for <code>vvadd_loop</code>, +182/+853/+1603 for <code>dot_loop</code>/<code>fir_loop</code>/<code>matmul_loop</code>), because "bundles" here counts the static program once, but the loop body actually executes N/taps/6×6 times at runtime — unlike every fully-unrolled kernel above, where one pass through the bundle stream <em>is</em> the whole computation. Per-iteration overhead (the induction-variable <code>ADDI</code>s, the bound check, the one backward branch) is real work the packer still has to schedule every time around, and it's work a hand-unrolled version of the same computation would have paid once, at compile time, instead. That's the mechanical reason these four land below the hand-written kernels' speedup band: not more <code>MUL</code>s, not more memory traffic, but genuine loop-control overhead repeated N times that unrolling simply deletes.
     <br><br>
-    The 4 <code>riscv-tests</code> programs split cleanly along a different axis: recursion, not loop overhead. <code>rsort</code> (3.19×) and <code>multiply</code> (2.85×) are iterative — no function calls once their own <code>bench()</code> entry runs — and land close to (in <code>rsort</code>'s case, above) the hand-written kernels' own range. <code>qsort</code> (2.04×) and <code>towers</code> (2.26×) are genuinely recursive, and both still land near the bottom of the whole 16-kernel range, just above <code>median</code> — though both gained ground over the original measurement (2.00×/2.06×) once the RAS started predicting their recursive calls' returns and the memory-ordering relaxation packed more of their traffic per bundle (see the note above the chart). Every recursive call is a <code>JAL</code>/<code>JALR</code> QUADRA must dispatch alone (<code>SPEC.md</code> §4 — no other slot can share a branch/jump's bundle), plus real <code>SW</code>/<code>LW</code> register-spill pairs around it to save/restore caller state on <code>sp</code> — overhead that compounds with call depth and recurs on every single call, not once per loop the way a loop's one backward branch does. This is the same mechanism <code>median</code>'s nested branches exercise, generalized: the more a program's control flow looks like what a real compiler produces (branches, calls, recursion) rather than a straight-line unrolled kernel, the more QUADRA's advantage compresses toward 2×-ish rather than the 3×-4× hand-written kernels show.
+    The 4 <code>riscv-tests</code> programs split cleanly along a different axis: recursion, not loop overhead. <code>rsort</code> (3.41×) and <code>multiply</code> (2.87×) are iterative — no function calls once their own <code>bench()</code> entry runs — and land close to (in <code>rsort</code>'s case, above) the hand-written kernels' own range. <code>qsort</code> (2.22×) and <code>towers</code> (2.47×) are genuinely recursive, and both still land near the bottom of the whole 18-kernel range, just above <code>median</code> — though all four gained ground over the original measurement (2.00×/2.06× for qsort/towers) once the RAS started predicting recursive calls' returns, the memory-ordering relaxation packed more traffic per bundle, and -- this round -- the register WAR/WAW relaxation packed more of their call/return and spill-register traffic per bundle too (see the note above the chart). Every recursive call is a <code>JAL</code>/<code>JALR</code> QUADRA must dispatch alone (<code>SPEC.md</code> §4 — no other slot can share a branch/jump's bundle), plus real <code>SW</code>/<code>LW</code> register-spill pairs around it to save/restore caller state on <code>sp</code> — overhead that compounds with call depth and recurs on every single call, not once per loop the way a loop's one backward branch does. This is the same mechanism <code>median</code>'s nested branches exercise, generalized: the more a program's control flow looks like what a real compiler produces (branches, calls, recursion) rather than a straight-line unrolled kernel, the more QUADRA's advantage compresses toward 2×-ish rather than the 3×-4× hand-written kernels show.
   </div>
 
   <h2>Exact commands used</h2>

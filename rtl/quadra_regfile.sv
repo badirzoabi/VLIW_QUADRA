@@ -42,9 +42,14 @@ module quadra_regfile #(
   end
 
   // ---------------- synchronous write ----------------
-  // Section 7, invariant 1 (packer's within-bundle WAW check) guarantees
-  // at most one of the 4 write ports targets any given register number in
-  // a given cycle, so no inter-port arbitration is needed here either.
+  // Section 7, invariant 1 (updated 2026-12-19): a same-cycle same-address
+  // multi-write (within-bundle WAW) is no longer packer-excluded. This
+  // loop's fixed slot order (0..3) with NBA overwrite semantics already
+  // resolves it correctly -- the highest-slot-index (= latest-in-program-
+  // order) write to any given register wins, same trick quadra_mem.sv's
+  // own store loop uses. No separate arbitration logic is needed; this is
+  // a trusted, deliberate property of this loop's order, not an assumption
+  // that a collision never happens.
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (int r = 0; r < NREG; r++) regs[r] <= 32'b0;

@@ -22,22 +22,40 @@ Every other same-bundle memory pairing (store-store, store-then-load,
 load-load) is unconditionally allowed on the memory-ordering front now
 (register conflicts, checked separately, still apply as always).
 
-Design note on invariant #1 (RAW/WAR/WAW): all 4 slots of a bundle share
-one ID-stage register read and one WB-stage register write (SPEC.md
-Sections 3, 6) -- every slot's read happens in the same cycle, three
-cycles before any of that same bundle's writes land. So, strictly by
-hardware timing, a same-bundle WAR pair (an earlier-in-program-order
-instruction reading a register a later one writes) would in fact still
-read the correct pre-bundle value. SPEC.md Section 7 invariant 1 and the
-task brief both nonetheless list RAW/WAR/WAW as a flat, symmetric,
-direction-agnostic "no dependency of any kind" rule, which is also what
-Section 3 says explicitly for WAW ("no priority arbitration is needed
-... the packer's within-bundle WAW check guarantees at most one WB port
-targets any given register"). We implement the literal, conservative,
-direction-agnostic contract rather than the more permissive timing
-argument: this is the documented, defensible, spec-literal reading and
-avoids inventing hardware behavior (e.g. read-before-write ordering
-guarantees) the spec does not actually commit to.
+Invariant #1 update (SPEC.md Section 7, 2026-12-19): only RAW is still a
+packer-trusted exclusion. WAR and WAW within a bundle are both now
+hardware-resolved, not packer-excluded -- see SPEC.md Section 3 and
+rtl/quadra_regfile.sv / rtl/quadra_id.sv:
+  - WAR (an earlier-in-program-order instruction reading a register a
+    later one in the same bundle writes): all 4 slots share one ID-stage
+    register read, three pipeline stages before that same bundle's own
+    writes land in WB. A bundle's own writes don't exist yet, at any
+    point, while it is still being read -- there is no same-cycle race to
+    resolve, unlike the analogous (and genuinely unresolvable) memory WAR
+    case in invariant #6, where a load and a store execute in the very
+    same stage.
+  - WAW (two slots in the same bundle writing the same register): both
+    quadra_regfile.sv's write-port loop and quadra_id.sv's WB->D bypass
+    mux resolve a same-cycle same-address multi-write collision by
+    picking the highest-slot-index (= latest-in-program-order) writer --
+    the same fixed-slot-order-loop-with-overwrite trick quadra_mem.sv's
+    own store loop already uses for its own (already-trusted, Section 5)
+    WAW resolution. Since this is a fixed-depth, non-stalling pipeline
+    with no out-of-order completion (Section 3), every slot of a bundle
+    always commits at WB on the identical cycle, so "highest slot wins"
+    always means "latest in program order wins" -- no risk of two writers
+    racing out of slot order.
+  - RAW (an earlier-in-program-order instruction's result consumed by a
+    later one in the same bundle) remains forbidden: the later
+    instruction's ID-stage read happens at the exact same cycle as (and
+    therefore strictly before) the earlier instruction's own result is
+    even computed in EX. No forwarding path is fast enough to cover this
+    -- the fastest one, MEM->EX, only reaches a consumer one bundle
+    behind, not the same bundle.
+
+has_register_conflict below is therefore directional: given (earlier,
+later) in program order, it reports only whether `earlier` produces
+something `later` consumes.
 """
 
 from __future__ import annotations
@@ -55,17 +73,14 @@ _MEM_SIZE = {
 }
 
 
-def has_register_conflict(a: Instruction, b: Instruction) -> bool:
-    """True if `a` and `b` may not share a bundle due to a register
-    dependency (RAW, WAR, or WAW -- SPEC.md Section 7 invariant 1)."""
-    a_def, b_def = a.def_regs(), b.def_regs()
-    if a_def & b_def:
-        return True  # WAW
-    if a_def & b.use_regs():
-        return True  # RAW (a produces, b consumes)
-    if b_def & a.use_regs():
-        return True  # WAR / RAW the other direction
-    return False
+def has_register_conflict(earlier: Instruction, later: Instruction) -> bool:
+    """True if `earlier` and `later` (in that program-order relationship --
+    `earlier` strictly precedes `later`) may not share a bundle due to a
+    RAW register dependency (SPEC.md Section 7 invariant 1, 2026-12-19
+    update). WAR and WAW are hardware-resolved now (see module docstring)
+    and are no longer checked here. Not symmetric: swapping the arguments
+    changes the answer (RAW only forbids one direction)."""
+    return bool(earlier.def_regs() & later.use_regs())
 
 
 def _mem_range(instr: Instruction) -> Optional[Tuple[int, int]]:
@@ -133,7 +148,10 @@ def has_bundle_conflict(candidate: Instruction, already_in_bundle) -> bool:
     directional memory check needs.
     """
     for other in already_in_bundle:
-        if has_register_conflict(candidate, other):
+        # other is earlier in program order than candidate (see docstring
+        # above), matching has_register_conflict's (earlier, later)
+        # parameter order.
+        if has_register_conflict(other, candidate):
             return True
         # Memory ordering (SPEC.md Section 7 invariant 6, see module
         # docstring): hardware now resolves store-then-store (WAW) and

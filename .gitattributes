@@ -2,3 +2,7 @@
 *.docx binary
 *.doc binary
 *.pptx binary
+
+# These run under WSL/Linux bash (cocotb/Verilator toolchain) -- a CRLF
+# checkout breaks the shebang and any heredoc.
+*.sh text eol=lf

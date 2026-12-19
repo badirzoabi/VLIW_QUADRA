@@ -1,5 +1,10 @@
 """Unit tests for packer.hazards: register-dependency and memory-aliasing
-checks in isolation (SPEC.md Section 7 invariants 1 and 6)."""
+checks in isolation (SPEC.md Section 7 invariants 1 and 6).
+
+has_register_conflict(earlier, later) is directional since the 2026-12-19
+invariant-1 relaxation: only RAW (earlier produces, later consumes) is
+still a hazard; WAR and WAW within a bundle are hardware-resolved and no
+longer flagged (see hazards.py's module docstring and SPEC.md Section 7)."""
 
 from packer.instruction import Instruction
 from packer.hazards import has_bundle_conflict, has_register_conflict, may_alias, violates_latency
@@ -27,19 +32,29 @@ class TestRegisterConflict:
         assert not has_register_conflict(a, b)
 
     def test_raw_producer_then_consumer(self):
+        # a (earlier) produces x1, b (later) consumes it -- genuine RAW,
+        # still forbidden.
         a, b = alu(1, 2, 3), alu(4, 1, 5)
         assert has_register_conflict(a, b)
-        assert has_register_conflict(b, a)  # symmetric
+        # Not symmetric: swapped (b earlier, a later), b doesn't produce
+        # anything a uses -- no conflict.
+        assert not has_register_conflict(b, a)
 
-    def test_war_consumer_then_producer(self):
-        # a reads x1 (produced earlier elsewhere), b writes x1 -- still a
-        # conflict under the spec's literal, direction-agnostic rule.
+    def test_war_same_bundle_now_allowed(self):
+        # a (earlier) reads x1, b (later, same bundle) writes x1. Safe:
+        # all 4 slots' ID-stage reads happen in one cycle, 3 stages before
+        # this bundle's own writes land in WB -- a can never observe b's
+        # not-yet-computed result.
         a, b = alu(9, 1, 2), alu(1, 3, 4)
-        assert has_register_conflict(a, b)
+        assert not has_register_conflict(a, b)
 
-    def test_waw_same_dest(self):
+    def test_waw_same_dest_now_allowed(self):
+        # a and b (same bundle) both write x1. Safe: the regfile write
+        # port loop and the WB->D bypass mux both resolve same-cycle
+        # same-register collisions by highest-slot-index (= later, b)
+        # wins.
         a, b = alu(1, 2, 3), alu(1, 4, 5)
-        assert has_register_conflict(a, b)
+        assert not has_register_conflict(a, b)
 
     def test_x0_writes_never_conflict(self):
         a, b = alu(0, 2, 3), alu(0, 4, 5)
@@ -64,8 +79,13 @@ class TestRegisterConflict:
         jal = Instruction("JAL", rd=1, target_label="L")
         unrelated = alu(5, 6, 7)
         assert not has_register_conflict(jal, unrelated)
-        conflicting = alu(1, 6, 7)
-        assert has_register_conflict(jal, conflicting)
+        # Both write x1 (WAW, not RAW) -- hardware-resolved, no longer a
+        # conflict.
+        same_dest = alu(1, 6, 7)
+        assert not has_register_conflict(jal, same_dest)
+        # A genuine RAW: this one reads x1, which jal produces.
+        consumer = alu(5, 1, 7)
+        assert has_register_conflict(jal, consumer)
 
     def test_jalr_reads_base_reg(self):
         jalr = Instruction("JALR", rd=1, rs1=2, imm=0)

@@ -201,9 +201,15 @@ module quadra_id (
   end
 
   // ------------------------------------------------------------------
-  // WB -> D bypass (Section 3). No priority arbitration across the 4 WB
-  // ports is needed: the packer's within-bundle WAW check guarantees at
-  // most one WB port targets any given register number in a given cycle.
+  // WB -> D bypass (Section 3). Updated 2026-12-19 (Section 7 invariant
+  // 1): a same-cycle same-address multi-match (within-bundle WAW) is no
+  // longer packer-excluded. This loop's fixed slot order (0..3), with
+  // each match unconditionally overwriting rdata_bypassed[p], already
+  // resolves it correctly -- the highest-slot-index (= latest-in-program-
+  // order) match wins, mirroring quadra_regfile.sv's own write-port
+  // resolution and quadra_mem.sv's store loop. No separate arbitration
+  // logic is needed; this is a trusted, deliberate property of this
+  // loop's order, not an assumption that a multi-match never happens.
   // ------------------------------------------------------------------
   logic [XLEN-1:0] rdata_bypassed [2*NSLOT];
 

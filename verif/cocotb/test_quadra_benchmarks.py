@@ -77,6 +77,7 @@ async def _run_kernel(dut, name, kernel_fn):
     cycles = 0
     while h.get_dmem_word(done_addr) != done_val:
         await h.step(1)
+        await h.settle()
         cycles += 1
         assert cycles <= MAX_CYCLES, f"{name}: DONE flag never observed within {MAX_CYCLES} cycles"
 
@@ -99,6 +100,7 @@ async def _run_kernel(dut, name, kernel_fn):
     extra = 0
     while h.get_dmem_word(dump_done_addr) != kernels.DUMP_DONE_VALUE:
         await h.step(1)
+        await h.settle()
         extra += 1
         assert extra <= MAX_EXTRA_CYCLES, f"{name}: register-dump tail never completed"
 

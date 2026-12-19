@@ -30,6 +30,16 @@ Next-PC mux priority, directly from §2 (highest first): `id_predicted_target` (
 
 ## MEM — data memory interface (SPEC.md §5)
 
+This is the stub's (`verif/stub/quadra_stub.sv`) and the generic DUT-interface
+contract's own data-memory ports. `verif/adapter/quadra_top_adapter.sv` no
+longer implements this sub-interface (2026-12-19, LOG.md): it instantiates
+the real `rtl/quadra_mem.sv` directly, which has no port-level memory
+interface of its own (see that file's header) -- `verif/cocotb/harness.py`
+seeds/checks its internal array through a hierarchical reference instead.
+The table below still describes the stub's ports and remains the contract
+any *other* DUT wrapper (should one be written later) would need to expose
+if it chooses the external-port-model approach instead.
+
 4 independent generic R/W ports, one per slot, flattened (no SV unpacked port arrays, for toolchain portability):
 
 | Signal | Dir | Width | Notes |

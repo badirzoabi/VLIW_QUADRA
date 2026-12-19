@@ -6,12 +6,15 @@
 // quadra_wb.sv -- unmodified, same wiring as rtl/quadra_top.sv) to the
 // external port interface verif/DUT_INTERFACE.md and verif/cocotb assume,
 // so the existing testbenches can run against the real RTL instead of
-// verif/stub/quadra_stub.sv. Port list and every signal name match the stub
-// exactly, so no test file needs to change to point at this adapter.
+// verif/stub/quadra_stub.sv. Port list and every signal name match the
+// stub's, EXCEPT the dmem_* ports (removed 2026-12-19 -- see the MEM note
+// below): harness.py picks its data-memory access method per-DUT (real
+// quadra_mem.sv instance here vs. the stub's own external-port model), so
+// no test file needs to change either way.
 //
-// Two deliberate deviations from a literal transparent passthrough, both
-// forced by how rtl/quadra_top.sv was built (self-contained behavioral
-// memories with no port-level interface) -- see LOG.md:
+// One deliberate deviation from a literal transparent passthrough, forced
+// by how rtl/quadra_top.sv was built (self-contained behavioral imem with
+// no port-level interface) -- see LOG.md:
 //
 //  1. IF: rtl/quadra_if.sv already separates PC/mux logic from memory --
 //     it takes if_addr as an output and leaves the actual instruction
@@ -20,36 +23,24 @@
 //     instead of rtl/quadra_top.sv's internal $readmemh array. Zero
 //     semantic deviation: quadra_if's RTL runs completely unmodified.
 //
-//  2. MEM: rtl/quadra_mem.sv, unlike quadra_if, bakes its own internal
-//     byte-addressable array directly into the module with NO address/
-//     data ports at all -- there is nothing to tap or pass through.
-//     verif/cocotb's harness.py is itself the data-memory BFM (an
-//     external Python dict driving dmem_rdata_*, capturing
-//     dmem_we_*/dmem_wdata_* on writes), so this adapter does NOT
-//     instantiate rtl/quadra_mem.sv. It reimplements that file's
-//     documented combinational semantics (load_word's per-funct3 sign
-//     extension -- same cases, same priority) directly against the
-//     dmem_rdata_* input ports instead of quadra_mem's internal array.
-//     rtl/quadra_mem.sv's own Verilog is therefore NOT exercised by this
-//     full-pipeline verification path -- it's covered separately, in
-//     isolation, by verif/adapter/quadra_mem_adapter.sv +
-//     verif/cocotb/test_mem_adapter.py (see LOG.md), which instantiate
-//     the real module directly and drive its slot_e/slot_w ports without
-//     going through IF/ID/EX/WB at all.
-//
-//     BUG-006 (BUGS.md) follow-up: the external dmem_* ports as originally
-//     defined here carry no load/store width, so harness.py's dmem BFM
-//     could not replicate quadra_mem.sv's byte-exact semantics for a
-//     sub-word access at a non-word-aligned address -- only word-aligned
-//     loads/stores happened to work. Reads were fixed by making the BFM's
-//     read genuinely byte-addressable (no address rounding needed, since
-//     load_word() below already assumes raw[7:0]/[15:0] is the exact
-//     requested byte/halfword, same as quadra_mem.sv's own `raw`). Stores
-//     need the store's width to know how many bytes to touch at the exact
-//     address (quadra_mem.sv's own per-funct3 case in its synchronous
-//     write block) -- dmem_swidth_* (added below) carries exactly that,
-//     reusing the same mem_size_bytes() encoding quadra_mem.sv already
-//     uses internally.
+// MEM (2026-12-19, LOG.md): rtl/quadra_mem.sv now runs HERE too,
+// unmodified, as a real instance (u_mem below) -- this used to be a
+// second deviation (a from-scratch reimplementation of load_word()
+// against external dmem_* ports, because quadra_mem's internal array had
+// no port to tap). That's gone: quadra_mem's own slot_e[]/slot_w[] ports
+// ARE already a complete pipeline-shaped interface (address, store data,
+// width, valid -- everything exmem_q already carries), so there was
+// nothing stopping a direct instantiation except test-side seeding/
+// checking. verif/cocotb/harness.py now does that through a hierarchical
+// reference into u_mem.mem[] (same XMR technique already used below for
+// u_ex's debug taps) instead of the old external dmem_addr/wdata/we/
+// rdata/swidth ports, which are removed. Every full-pipeline test and the
+// 18-kernel benchmark suite now exercises quadra_mem.sv's own Verilog --
+// including its store-to-load/store-to-store forwarding network -- not a
+// reimplementation of it. verif/adapter/quadra_mem_adapter.sv +
+// verif/cocotb/test_mem_adapter.py remain as a separate unit-level pair
+// (no IF/ID/EX/WB) and are still useful as an isolated, minimal-stimulus
+// cross-check, just no longer the only path that reaches the real module.
 //
 // Every other adapter signal is either a real port already on
 // quadra_if/quadra_id/quadra_wb, or a direct hierarchical reference (XMR)
@@ -66,13 +57,6 @@ module quadra_top_adapter (
 
   output logic [31:0]  if_addr,
   input  logic [127:0] if_data,
-
-  output logic [31:0]  dmem_addr_0, dmem_addr_1, dmem_addr_2, dmem_addr_3,
-  output logic [31:0]  dmem_wdata_0, dmem_wdata_1, dmem_wdata_2, dmem_wdata_3,
-  output logic         dmem_we_0, dmem_we_1, dmem_we_2, dmem_we_3,
-  output logic         dmem_re_0, dmem_re_1, dmem_re_2, dmem_re_3,
-  output logic [2:0]   dmem_swidth_0, dmem_swidth_1, dmem_swidth_2, dmem_swidth_3,
-  input  logic [31:0]  dmem_rdata_0, dmem_rdata_1, dmem_rdata_2, dmem_rdata_3,
 
   output logic         dbg_wb_valid_0, dbg_wb_valid_1, dbg_wb_valid_2, dbg_wb_valid_3,
   output logic [4:0]   dbg_wb_rd_0, dbg_wb_rd_1, dbg_wb_rd_2, dbg_wb_rd_3,
@@ -253,79 +237,19 @@ module quadra_top_adapter (
   end
 
   // ===================================================================
-  // MEM -- NOT rtl/quadra_mem.sv (see header comment, deviation 2).
-  // Reimplements its documented load_word semantics against the
-  // external dmem_rdata_* ports instead of an internal array.
+  // MEM (rtl/quadra_mem.sv, unmodified, 2026-12-19 -- see header comment).
+  // harness.py seeds/reads its internal `mem[]` array via a hierarchical
+  // reference to this instance (u_mem.mem), the same XMR technique u_ex's
+  // debug taps above already use.
   // ===================================================================
-  logic [31:0] dmem_addr   [NSLOT];
-  logic [31:0] dmem_wdata  [NSLOT];
-  logic        dmem_we     [NSLOT];
-  logic        dmem_re     [NSLOT];
-  logic [2:0]  dmem_swidth [NSLOT];
-  logic [31:0] dmem_rdata  [NSLOT];
-
-  // Same access-width-in-bytes mapping as rtl/quadra_mem.sv's own
-  // mem_size_bytes() (LB/SB/LBU=1, LH/SH/LHU=2, else=4) -- only meaningful
-  // here when dmem_we[s] is set; harness.py's write-capture consumes it to
-  // know exactly how many bytes (starting at the exact, non-rounded
-  // address) a store should touch.
-  function automatic logic [2:0] store_width_bytes(logic [2:0] funct3);
-    unique case (funct3)
-      3'b000: store_width_bytes = 3'd1;  // SB
-      3'b001: store_width_bytes = 3'd2;  // SH
-      default: store_width_bytes = 3'd4; // SW
-    endcase
-  endfunction
-
-  always_comb begin
-    for (int s = 0; s < NSLOT; s++) begin
-      dmem_addr[s]   = exmem_q[s].result;
-      dmem_wdata[s]  = exmem_q[s].store_data;
-      dmem_we[s]     = exmem_q[s].is_store;
-      dmem_re[s]     = exmem_q[s].is_load;
-      dmem_swidth[s] = store_width_bytes(exmem_q[s].funct3);
-    end
-  end
-
-  assign dmem_addr_0  = dmem_addr[0];  assign dmem_addr_1  = dmem_addr[1];
-  assign dmem_addr_2  = dmem_addr[2];  assign dmem_addr_3  = dmem_addr[3];
-  assign dmem_wdata_0 = dmem_wdata[0]; assign dmem_wdata_1 = dmem_wdata[1];
-  assign dmem_wdata_2 = dmem_wdata[2]; assign dmem_wdata_3 = dmem_wdata[3];
-  assign dmem_we_0    = dmem_we[0];    assign dmem_we_1    = dmem_we[1];
-  assign dmem_we_2    = dmem_we[2];    assign dmem_we_3    = dmem_we[3];
-  assign dmem_re_0    = dmem_re[0];    assign dmem_re_1    = dmem_re[1];
-  assign dmem_re_2    = dmem_re[2];    assign dmem_re_3    = dmem_re[3];
-  assign dmem_swidth_0 = dmem_swidth[0]; assign dmem_swidth_1 = dmem_swidth[1];
-  assign dmem_swidth_2 = dmem_swidth[2]; assign dmem_swidth_3 = dmem_swidth[3];
-
-  assign dmem_rdata[0] = dmem_rdata_0; assign dmem_rdata[1] = dmem_rdata_1;
-  assign dmem_rdata[2] = dmem_rdata_2; assign dmem_rdata[3] = dmem_rdata_3;
-
-  // Same per-funct3 sign-extension as rtl/quadra_mem.sv's own load_word
-  // function (LB/LH/LW/LBU/LHU), applied to the external dmem_rdata_*
-  // value instead of an internal array read.
-  function automatic logic [31:0] load_word(logic [31:0] raw, logic [2:0] funct3);
-    unique case (funct3)
-      3'b000:  load_word = {{24{raw[7]}},  raw[7:0]};   // LB
-      3'b001:  load_word = {{16{raw[15]}}, raw[15:0]};  // LH
-      3'b010:  load_word = raw;                          // LW
-      3'b100:  load_word = {24'b0, raw[7:0]};            // LBU
-      3'b101:  load_word = {16'b0, raw[15:0]};           // LHU
-      default: load_word = raw;
-    endcase
-  endfunction
-
   slot_wb_t slot_w_c [NSLOT];
-  always_comb begin
-    for (int s = 0; s < NSLOT; s++) begin
-      slot_w_c[s].valid     = exmem_q[s].valid;
-      slot_w_c[s].rd_addr   = exmem_q[s].rd_addr;
-      slot_w_c[s].reg_write = exmem_q[s].reg_write;
-      slot_w_c[s].data      = exmem_q[s].is_load
-                                 ? load_word(dmem_rdata[s], exmem_q[s].funct3)
-                                 : exmem_q[s].result;
-    end
-  end
+
+  quadra_mem u_mem (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .slot_e (exmem_q),
+    .slot_w (slot_w_c)
+  );
 
   // ===================================================================
   // MEM/WB pipeline register (identical to rtl/quadra_top.sv)

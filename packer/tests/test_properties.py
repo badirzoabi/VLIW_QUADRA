@@ -67,14 +67,18 @@ def all_scheduled_pairs_per_bundle(bundles):
 
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
 @given(instrs=straight_line_program())
-def test_no_within_bundle_register_hazard(instrs):
+def test_no_within_bundle_raw_hazard(instrs):
+    # Updated 2026-12-19: only RAW is still packer-excluded (WAR/WAW are
+    # hardware-resolved). real[] is slot-ordered oldest-first, so
+    # real[i] (i < j) is earlier in program order than real[j] --
+    # exactly has_register_conflict's (earlier, later) parameter order.
     bundles = pack([Instruction(**vars(i)) for i in instrs])
     for b, real in all_scheduled_pairs_per_bundle(bundles):
         for i in range(len(real)):
             for j in range(i + 1, len(real)):
                 assert not has_register_conflict(real[i], real[j]), (
-                    f"bundle {b.index} has a register hazard between "
-                    f"{real[i]} and {real[j]}")
+                    f"bundle {b.index} has a RAW hazard between "
+                    f"{real[i]} (slot {i}) and {real[j]} (slot {j})")
 
 
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
@@ -103,13 +107,30 @@ def test_no_load_before_possibly_aliasing_later_store(instrs):
 def test_memory_ordering_never_blocks_except_store_after_earlier_load(a, b):
     # Direct property on has_bundle_conflict itself: with no register
     # conflict, the only way it can return True for a memory-class pair is
-    # candidate=store, other=load, and they may alias.
-    if has_register_conflict(a, b):
+    # candidate=a, other=b, and they may alias. b is "already_in_bundle"
+    # (earlier), a is the candidate (later) -- has_register_conflict's
+    # (earlier, later) order is (b, a), matching has_bundle_conflict's own
+    # internal call.
+    if has_register_conflict(b, a):
         return
     blocked = has_bundle_conflict(a, [b])
     expected = a.is_store and b.is_load and may_alias(a, b)
     assert blocked == expected, (
         f"has_bundle_conflict({a}, [{b}]) = {blocked}, expected {expected}")
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(a=alu_instr(0), b=alu_instr(1))
+def test_register_war_waw_never_blocks_bundling(a, b):
+    # Updated 2026-12-19: a same-bundle WAR or WAW is hardware-resolved,
+    # no longer packer-excluded. b is earlier, a is the candidate (later)
+    # -- has_bundle_conflict must not block solely on a WAR/WAW relation
+    # between them (it may still block on a genuine RAW, which this skips).
+    if has_register_conflict(b, a):
+        return
+    assert not has_bundle_conflict(a, [b]), (
+        f"has_bundle_conflict({a}, [{b}]) blocked a non-RAW register "
+        f"relationship (WAR/WAW should be hardware-resolved)")
 
 
 @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])

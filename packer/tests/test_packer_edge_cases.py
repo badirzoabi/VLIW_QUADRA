@@ -18,7 +18,10 @@ def mnems(bundle):
 
 
 # ---------------------------------------------------------------------------
-# Invariant 1: within-bundle independence (RAW/WAR/WAW)
+# Invariant 1: within-bundle independence. Updated 2026-12-19: only RAW is
+# still packer-excluded -- WAR and WAW within a bundle are hardware-
+# resolved (see SPEC.md Section 7 invariant 1 and hazards.py's module
+# docstring) and no longer split a bundle.
 # ---------------------------------------------------------------------------
 
 def test_four_independent_alu_ops_fill_one_bundle():
@@ -42,22 +45,28 @@ def test_raw_hazard_splits_bundle():
     assert mnems(bundles[1]) == ["ADD", "NOP", "NOP", "NOP"]
 
 
-def test_waw_hazard_splits_bundle():
+def test_waw_hazard_now_coalesces_into_one_bundle():
+    # Same destination, no RAW between them -- hardware-resolved (highest
+    # slot wins), so these co-bundle now.
     bundles, _ = pack_asm("""
         ADD x1, x2, x3
         ADD x1, x4, x5
     """)
-    assert len(bundles) == 2
+    assert len(bundles) == 1
+    assert mnems(bundles[0]) == ["ADD", "ADD", "NOP", "NOP"]
 
 
-def test_war_hazard_also_splits_bundle_per_literal_spec_rule():
-    # Direction-agnostic per SPEC.md Section 7 invariant 1 (see hazards.py
-    # module docstring for the documented reasoning).
+def test_war_hazard_now_coalesces_into_one_bundle():
+    # Slot 0 reads x1 (pre-bundle value), slot 1 (same bundle) writes x1 --
+    # safe: slot 0's ID-stage read happens 3 stages before slot 1's own
+    # write lands in WB, so it can never observe it. Hardware-resolved,
+    # co-bundles now.
     bundles, _ = pack_asm("""
         ADD x9, x1, x2
         ADD x1, x3, x4
     """)
-    assert len(bundles) == 2
+    assert len(bundles) == 1
+    assert mnems(bundles[0]) == ["ADD", "ADD", "NOP", "NOP"]
 
 
 def test_store_data_register_raw_detected():
