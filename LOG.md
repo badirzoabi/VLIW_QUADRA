@@ -1451,3 +1451,90 @@ both gets a short entry here plus the full writeup there.
     measured speedup on this particular suite.
   - This closes the "not yet decided" memory-ordering relaxation item
     this log has carried since 2026-12-20.
+
+## 2026-12-21
+
+- **[CHANGE]** Triaged an external AI code review of the whole repo
+  (never ran anything itself -- static reading only) by independently
+  re-checking every concrete, checkable claim against the live code
+  rather than taking it on faith. Confirmed true and fixed in this pass:
+  documentation left behind by the 2026-12-21 memory-ordering relaxation
+  above (`rtl/quadra_mem.sv`'s header still described the old, removed
+  WAR restriction; `MEM_BUNDLE_CASES.md`'s status column still said
+  "Needs separating" for 11 rows and its "Your resolution" column, filled
+  in by hand earlier, had never been written back into the file;
+  `packer/packer/packer.py`'s module docstring still described the old
+  restriction as current packer behavior; a stale block comment in
+  `packer/tests/test_packer_edge_cases.py` just above
+  `test_aliasing_stores_now_co_bundle` made the same claim;
+  `reports/packer_test_report.html` still listed pre-relaxation test
+  names/counts, including one test name that no longer exists). All five
+  regenerated/corrected to match the current, already-shipped state; no
+  behavior changed.
+- **[CHANGE]** Verified, rather than just argued, the review's "loop-
+  carried dependency" worry (that the packer's hazard model only reasons
+  about a single static linear pass, never a dependency crossing a
+  loop's own backward branch, and that the 2026-12-14 relaxed_packer.py
+  dot_loop/matmul_loop failure was evidence the strict production packer
+  is only "empirically lucky" here too). Structural counter-argument: a
+  branch is always the sole occupant of its own bundle, so the dynamic
+  bundle-issue gap between the last instruction of one iteration and the
+  first of the next can never be below 2 -- which covers hazards.py's
+  own MIN_GAP table (1 for ALU/MUL/branch-link, 2 for LOAD, the
+  strictest case) with zero slack to spare in the worst case, by
+  construction, not luck. New directed test
+  (`verif/cocotb/test_loop_carried_dependency.py`,
+  `run_loop_carried_test.sh`) builds exactly that tightest case -- a LOAD
+  as the last instruction before the branch, consumed by the first ALU
+  of the next iteration, a measured gap of exactly 2 -- and confirms it
+  sums a 5-element array correctly across 5 real loop iterations on the
+  real RTL. Also reread the original 2026-12-14 entry: that failure
+  happened under a different, never-shipped, out-of-order prototype
+  scheduler, and its own root cause was explicitly logged as an
+  "unconfirmed hypothesis," left open as out of scope -- the review's
+  framing overstated the risk for the current, shipped strict packer.
+  Caveat not covered by this argument or test: a dependency spanning two
+  or more loop iterations (not checked against the 18-kernel suite for
+  this pattern).
+- **[FIX]** Two real, separate wraparound bugs in `rtl/quadra_mem.sv`,
+  both confirmed by direct code tracing (the review's Claim C) then by a
+  new directed test, both now fixed:
+  1. `resolve_byte()`'s same-bundle store-to-load forwarding compared an
+     unwrapped load byte address (`load_word_fwd` can pass it a value up
+     to 3 past MEM_BYTES-1) against an only-once-wrapped store base
+     address + size, as a `>=`/`<` range check -- so a load whose own
+     wrapped byte addresses land near the bottom of the address space
+     could never match a store whose unwrapped base sits near
+     MEM_BYTES-1, even for the same physical byte. Fixed by wrapping
+     every candidate byte address (both sides) to AW bits and comparing
+     for exact equality per byte, instead of a range check on partially-
+     wrapped values -- correctly handles the load wrapping, the store
+     wrapping, or both (a store's own touched bytes aren't a contiguous
+     range once wrapped, so "just wrap the load side" would still miss
+     that case).
+  2. The store-commit `always_ff` computed `mem[a+1]`/`mem[a+2]`/
+     `mem[a+3]` for SH/SW without re-truncating to AW bits; SystemVerilog
+     evaluates `a+1` etc. as self-determined expressions at (at least)
+     32 bits, so for `a` near MEM_BYTES-1 those sums exceed MEM_BYTES-1
+     and the out-of-range array index silently dropped that byte's
+     write instead of wrapping it -- a real, silent-data-loss bug, more
+     severe than bug 1. Fixed by explicitly re-truncating each extra
+     byte's index to AW bits before indexing `mem[]`.
+  New test `test_same_bundle_forward_across_mem_boundary_wrap`
+  (`verif/cocotb/test_mem.py`) catches both at once: a word SW at
+  MEM_BYTES-2 (wrapping onto physical bytes 0/1), forwarded to a
+  same-bundle word LW from address 0, checked against a sentinel that
+  makes a missed forward or a dropped write unambiguous. First attempt
+  at the fix had a real Verilog syntax error (`(expr)[AW-1:0]` -- a
+  part-select directly on a parenthesized expression isn't legal;
+  needs an intermediate variable), caught immediately by Verilator
+  failing to build, fixed by introducing `cand`/`a1`/`a2`/`a3` temporaries.
+  Verified no regression: full regression (11 modules, 51/51 -- test_mem
+  now 9/9 with the new test), the 64-case matrix (64/64), and the
+  18-kernel benchmark suite (18/18, every cycle/bundle count byte-
+  identical to before the fix, since no current kernel's addresses
+  approach the 64KB boundary).
+- **[CHANGE]** Added `HOW_TO_RUN.md`: the end-to-end `pack_cli.py` ->
+  `run_quadra.sh` workflow for packing a plain `.S` file, loading it into
+  the real IMEM, and running it against the real RTL (with or without
+  the baseline-core diff).

@@ -51,22 +51,26 @@
   </div>
 
   <div class="summary-banner">
-    <span class="count">58 / 58</span>
-    <span>packer tests PASS (<code class="inline">pytest -v</code>, 3.95s)</span>
+    <span class="count">69 / 69</span>
+    <span>packer tests PASS (<code class="inline">pytest -v</code>, 4.01s)</span>
   </div>
 
   <div class="note">
     <strong>Scope note:</strong> this is the SW Developer agent's own unit/property test suite, run against the packer in isolation. It does not yet exercise the packer's actual output against the Verification agent's RTL testbenches — that integration check is Phase 3's job (see <code>work PLAN.txt</code>), once the packer's instruction streams are run through <code>verif/</code> / <code>rtl/</code> directly.
   </div>
 
-  <h2>tests/test_hazards.py — 24 tests</h2>
+  <div class="note">
+    <strong>Updated 2026-12-21:</strong> regenerated after the same-bundle memory-ordering relaxation (<code>has_bundle_conflict()</code> now checks register conflicts only — see <code>reports/mem_war_relaxation_study.html</code>). Test count rose from 58 to 69: <code>test_hazards.py</code>'s <code>TestBundleConflictMemoryOrdering</code> class and several <code>test_packer_edge_cases.py</code>/<code>test_properties.py</code> tests were renamed and rewritten to assert the now-allowed behavior; stale test names below (e.g. a prior <code>test_war_hazard_also_splits_bundle_per_literal_spec_rule</code>) no longer exist.
+  </div>
+
+  <h2>tests/test_hazards.py — 32 tests</h2>
   <table>
     <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
     <tbody>
       <tr><td>test_independent_alu_ops_no_conflict</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
       <tr><td>test_raw_producer_then_consumer</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
-      <tr><td>test_war_consumer_then_producer</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
-      <tr><td>test_waw_same_dest</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_war_same_bundle_now_allowed</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
+      <tr><td>test_waw_same_dest_now_allowed</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
       <tr><td>test_x0_writes_never_conflict</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
       <tr><td>test_x0_read_never_conflicts</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
       <tr><td>test_store_data_register_counts_as_use</td><td class="cat">RegisterConflict</td><td class="status">PASS</td></tr>
@@ -82,6 +86,15 @@
       <tr><td>test_different_base_registers_conservatively_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
       <tr><td>test_non_mem_instructions_never_alias</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
       <tr><td>test_byte_vs_word_overlap_at_boundary</td><td class="cat">MemoryAliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_after_store_same_address_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_after_store_different_base_registers_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_after_store_same_address_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_after_store_different_base_registers_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_after_load_always_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_after_earlier_load_overlapping_now_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_after_earlier_load_disjoint_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_after_earlier_load_unprovable_different_base_now_allowed</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
+      <tr><td>test_store_never_blocked_by_any_earlier_overlapping_load_among_several</td><td class="cat">BundleConflictMemoryOrdering</td><td class="status">PASS</td></tr>
       <tr><td>test_no_prior_writer_never_violates</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
       <tr><td>test_alu_producer_one_bundle_gap_is_sufficient</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
       <tr><td>test_load_producer_one_bundle_gap_insufficient</td><td class="cat">Latency</td><td class="status">PASS</td></tr>
@@ -89,14 +102,14 @@
     </tbody>
   </table>
 
-  <h2>tests/test_packer_edge_cases.py — 25 tests</h2>
+  <h2>tests/test_packer_edge_cases.py — 27 tests</h2>
   <table>
     <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
     <tbody>
       <tr><td>test_four_independent_alu_ops_fill_one_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
       <tr><td>test_raw_hazard_splits_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
-      <tr><td>test_waw_hazard_splits_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
-      <tr><td>test_war_hazard_also_splits_bundle_per_literal_spec_rule</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_waw_hazard_now_coalesces_into_one_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
+      <tr><td>test_war_hazard_now_coalesces_into_one_bundle</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
       <tr><td>test_store_data_register_raw_detected</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
       <tr><td>test_max_four_slots_never_exceeded_with_more_independent_work</td><td class="cat">Bundle filling</td><td class="status">PASS</td></tr>
       <tr><td>test_branch_always_alone_in_slot0_with_nop_padding</td><td class="cat">Branch/jump placement</td><td class="status">PASS</td></tr>
@@ -115,19 +128,21 @@
       <tr><td>test_jalr_immediate_is_never_touched_by_packer</td><td class="cat">Alignment / addressing</td><td class="status">PASS</td></tr>
       <tr><td>test_undefined_label_raises</td><td class="cat">Error handling</td><td class="status">PASS</td></tr>
       <tr><td>test_duplicate_label_raises</td><td class="cat">Error handling</td><td class="status">PASS</td></tr>
-      <tr><td>test_aliasing_stores_kept_out_of_same_bundle</td><td class="cat">Memory non-aliasing</td><td class="status">PASS</td></tr>
-      <tr><td>test_disjoint_stores_do_co_bundle</td><td class="cat">Memory non-aliasing</td><td class="status">PASS</td></tr>
+      <tr><td>test_aliasing_stores_now_co_bundle</td><td class="cat">Memory ordering</td><td class="status">PASS</td></tr>
+      <tr><td>test_load_before_aliasing_store_now_co_bundles</td><td class="cat">Memory ordering</td><td class="status">PASS</td></tr>
+      <tr><td>test_disjoint_stores_do_co_bundle</td><td class="cat">Memory ordering</td><td class="status">PASS</td></tr>
       <tr><td>test_total_instruction_count_conserved_and_order_preserved</td><td class="cat">Invariants</td><td class="status">PASS</td></tr>
       <tr><td>test_nop_encodes_to_canonical_word</td><td class="cat">Invariants</td><td class="status">PASS</td></tr>
     </tbody>
   </table>
 
-  <h2>tests/test_properties.py — 9 tests (hypothesis, randomized)</h2>
+  <h2>tests/test_properties.py — 10 tests (hypothesis, randomized)</h2>
   <table>
     <thead><tr><th>Test</th><th>Category</th><th>Result</th></tr></thead>
     <tbody>
-      <tr><td>test_no_within_bundle_register_hazard</td><td class="cat">Property</td><td class="status">PASS</td></tr>
-      <tr><td>test_no_within_bundle_memory_alias</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_no_within_bundle_raw_hazard</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_memory_ordering_never_blocks</td><td class="cat">Property</td><td class="status">PASS</td></tr>
+      <tr><td>test_register_war_waw_never_blocks_bundling</td><td class="cat">Property</td><td class="status">PASS</td></tr>
       <tr><td>test_bundle_never_exceeds_four_slots_and_is_exactly_four_wide</td><td class="cat">Property</td><td class="status">PASS</td></tr>
       <tr><td>test_cross_bundle_latency_respected</td><td class="cat">Property</td><td class="status">PASS</td></tr>
       <tr><td>test_program_order_and_conservation</td><td class="cat">Property</td><td class="status">PASS</td></tr>

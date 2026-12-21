@@ -42,11 +42,14 @@
 //     and both compute their next value from PRE-edge signals, before
 //     mem[]'s NBA write ever applies -- the write-through behavior the
 //     bare wire shows only appears in a later delta-cycle, after both
-//     registers have already captured. The packer (has_bundle_conflict()
-//     in packer/packer/hazards.py) still forbids scheduling this ordering
-//     as of this writing; whether to relax it (the same shape as the
-//     2026-12-19 register WAR/WAW relaxation) is a separate, not-yet-made
-//     decision.
+//     registers have already captured. Relaxed 2026-12-21 (LOG.md;
+//     reports/mem_war_relaxation_study.html): has_bundle_conflict() in
+//     packer/packer/hazards.py no longer restricts memory ordering at all
+//     (register conflicts only) -- every same-bundle load/store pairing,
+//     in any slot order, is hardware-resolved per the nearest-preceding-
+//     store-wins forwarding rule below. Exhaustively checked by the
+//     16-pattern x 4-aliasing-degree RTL matrix in
+//     verif/cocotb/test_mem_bundle_matrix.py (64/64 passing).
 //
 // SPEC.md specifies the 4 ports only as an interface; the byte-addressed
 // array here is a self-contained behavioural stand-in for lint/elaboration
@@ -90,20 +93,38 @@ module quadra_mem #(
   // described in the file header: byte-range aware, so a load that only
   // partially overlaps an earlier store's bytes gets a correct per-byte
   // merge of forwarded and stale-array bytes.
+  //
+  // Wraparound-safe (fixed 2026-12-21, LOG.md): `b` arrives here already
+  // able to exceed MEM_BYTES-1 (load_word_fwd below adds 0..3 to an
+  // AW-bit-truncated base), and a store's own address can likewise sit
+  // near the top of the address space. The requesting byte and every
+  // byte a candidate store touches are each wrapped to AW bits
+  // independently and compared for exact equality -- not a `>=`/`<`
+  // range check against an only-once-wrapped base -- so a load or store
+  // (or both) whose access straddles the MEM_BYTES boundary still finds
+  // every real match. A naive "wrap `b` alone, keep the range check"
+  // fix would still miss the case where the *store* straddles the
+  // boundary (its touched bytes aren't a contiguous range once wrapped).
   function automatic logic [7:0] resolve_byte(
     logic [31:0] b,
     int          requesting_slot,
     slot_ex_t    slot_e_in [NSLOT]
   );
-    logic [31:0] sa;
-    int          ssz;
-    resolve_byte = mem[b[AW-1:0]];
+    logic [AW-1:0] bw;
+    logic [31:0]   sa;
+    logic [31:0]   cand;
+    int            ssz;
+    bw = b[AW-1:0];
+    resolve_byte = mem[bw];
     for (int s = 0; s < requesting_slot; s++) begin
       if (slot_e_in[s].is_store) begin
         sa  = 32'(slot_e_in[s].result[AW-1:0]);
         ssz = mem_size_bytes(slot_e_in[s].funct3);
-        if (b >= sa && b < sa + 32'(ssz)) begin
-          resolve_byte = slot_e_in[s].store_data[8*(b - sa) +: 8];
+        for (int o = 0; o < ssz; o++) begin
+          cand = sa + 32'(o);
+          if (cand[AW-1:0] == bw) begin
+            resolve_byte = slot_e_in[s].store_data[8*o +: 8];
+          end
         end
       end
     end
@@ -141,24 +162,37 @@ module quadra_mem #(
   //      program order, Section 1) store's byte the one that commits --
   //      the correct WAW resolution, now a documented guarantee (see the
   //      file header), not an accidental don't-care ----
+  //
+  // Wraparound-safe (fixed 2026-12-21, LOG.md, alongside resolve_byte
+  // above): `a` is truncated to AW bits, but `a+1`/`a+2`/`a+3` are
+  // self-determined expressions that SystemVerilog evaluates at (at
+  // least) 32 bits -- for `a` near MEM_BYTES-1 those sums exceed
+  // MEM_BYTES-1 without re-truncation, and an out-of-range index into
+  // `mem[MEM_BYTES]` silently drops that byte's write instead of
+  // wrapping it. Each extra byte's index is now explicitly re-truncated
+  // to AW bits.
   always_ff @(posedge clk) begin
     for (int s = 0; s < NSLOT; s++) begin
       if (slot_e[s].is_store) begin
         logic [AW-1:0] a;
-        a = slot_e[s].result[AW-1:0];
+        logic [31:0]   a1, a2, a3;
+        a  = slot_e[s].result[AW-1:0];
+        a1 = 32'(a) + 32'd1;
+        a2 = 32'(a) + 32'd2;
+        a3 = 32'(a) + 32'd3;
         unique case (slot_e[s].funct3)
           3'b000: begin // SB
-            mem[a]   <= slot_e[s].store_data[7:0];
+            mem[a] <= slot_e[s].store_data[7:0];
           end
           3'b001: begin // SH
-            mem[a]   <= slot_e[s].store_data[7:0];
-            mem[a+1] <= slot_e[s].store_data[15:8];
+            mem[a]            <= slot_e[s].store_data[7:0];
+            mem[a1[AW-1:0]]   <= slot_e[s].store_data[15:8];
           end
           3'b010: begin // SW
-            mem[a]   <= slot_e[s].store_data[7:0];
-            mem[a+1] <= slot_e[s].store_data[15:8];
-            mem[a+2] <= slot_e[s].store_data[23:16];
-            mem[a+3] <= slot_e[s].store_data[31:24];
+            mem[a]            <= slot_e[s].store_data[7:0];
+            mem[a1[AW-1:0]]   <= slot_e[s].store_data[15:8];
+            mem[a2[AW-1:0]]   <= slot_e[s].store_data[23:16];
+            mem[a3[AW-1:0]]   <= slot_e[s].store_data[31:24];
           end
           default: ;
         endcase

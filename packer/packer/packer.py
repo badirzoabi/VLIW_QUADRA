@@ -18,12 +18,12 @@ Algorithm (SPEC.md-faithful greedy list scheduling):
       bundle N+1's first candidate).
     - An ALU/MEM-class candidate joins the bundle being built iff: the
       bundle isn't already full (<=4 slots), it has no RAW/WAR/WAW
-      register conflict against anything already placed in this bundle,
-      and -- if it's a store -- no unprovable memory-address overlap
-      against an earlier-slot load already placed (hazards.
-      has_bundle_conflict; SPEC.md Section 7 invariant 6 -- hardware now
-      resolves every other same-bundle memory ordering, store-then-store
-      and store-then-load, regardless of address), the
+      register conflict against anything already placed in this bundle
+      (hazards.has_bundle_conflict; SPEC.md Section 7 invariant 6 --
+      as of 2026-12-21 the packer places no memory-ordering restriction
+      at all, since hardware resolves every same-bundle load/store
+      pairing regardless of slot order or address; see
+      reports/mem_war_relaxation_study.html), the
       cross-bundle latency constraint holds against the most recent
       writer of each register it reads (hazards.violates_latency), and
       -- if it is a branch/jump *target* -- it would land in slot 0 (a

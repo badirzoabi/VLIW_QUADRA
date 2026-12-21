@@ -252,3 +252,64 @@ async def test_same_bundle_war_plus_waw_full_pipeline(dut):
         f"conflicting stores, got {hex(loaded)}"
     )
     assert stored == 0x33, f"expected the higher-slot store to win the WAW, got {hex(stored)}"
+
+
+@cocotb.test()
+async def test_same_bundle_forward_across_mem_boundary_wrap(dut):
+    """Boundary-wraparound check (2026-12-21, LOG.md; fixes a corner case
+    flagged by external review and confirmed by direct code reading, two
+    separate bugs in quadra_mem.sv):
+
+    1. resolve_byte()'s same-bundle store-to-load forwarding compared an
+       unwrapped load byte address against an only-once-wrapped store
+       base address + size, so a load whose *own* wrapped byte addresses
+       land near the bottom of the address space could never match a
+       store whose *unwrapped* base sits near MEM_BYTES-1, even when
+       they are the same physical bytes.
+    2. the store-commit always_ff computed mem[a+1]/mem[a+2]/mem[a+3] at
+       (at least) 32-bit width without re-truncating to AW bits, so the
+       extra bytes of a boundary-straddling multi-byte store were
+       silently dropped (out-of-range array index into mem[MEM_BYTES])
+       instead of wrapping.
+
+    A word STORE at MEM_BYTES-2 touches physical bytes MEM_BYTES-2,
+    MEM_BYTES-1, 0, 1 (the last two wrapped). A word LOAD from address
+    0, in the SAME bundle and a later slot, should get those wrapped
+    bytes forwarded for its own bytes 0 and 1 (not stale pre-bundle
+    memory, bug #1) -- and memory at address 0 should show the same
+    value once the store actually commits (bug #2)."""
+    h = await _setup(dut)
+    MEM_BYTES = 0x10000
+    wrap_addr = MEM_BYTES - 2  # 65534: store's own base, unwrapped
+    # Sentinel distinguishable from anything the wrapping store could
+    # produce, so a missed forward (bug #1) and a correct forward are
+    # unambiguous: bytes 0/1 = 0xEE/0xFF (pre-existing, should be
+    # replaced), bytes 2/3 = 0x77/0x66 (untouched by this store either way).
+    h.set_dmem_word(0, 0x6677FFEE)
+
+    setup_ptr = isa.li_bundles(1, wrap_addr)    # x1 = MEM_BYTES-2
+    setup_val = isa.li_bundles(11, 0xCCBBAA99)  # x11 = store value
+
+    test_bundle = isa.bundle(
+        slot0=isa.sw(1, 11, 0),  # SW x11 -> x1+0 = MEM_BYTES-2 (wraps onto 0,1)
+        slot1=isa.lw(20, 0, 0),  # LW x20 <- addr 0 (same bundle, later slot)
+    )
+    dump = isa.bundle(isa.sw(0, 20, 0x200))
+    prog = setup_ptr + setup_val + [isa.bundle(), test_bundle] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=8)
+
+    forwarded = h.get_dmem_word(0x200)
+    assert forwarded == 0x6677CCBB, (
+        "same-bundle load across the memory boundary didn't get the "
+        f"wrapped store's forwarded bytes: got {hex(forwarded)}, expected "
+        "0x6677ccbb (bytes 0/1 forwarded from the wrapping store, bytes "
+        "2/3 from pre-existing memory)"
+    )
+
+    committed = h.get_dmem_word(0)
+    assert committed == 0x6677CCBB, (
+        "the wrapping store's high bytes (landing at physical 0/1) didn't "
+        f"actually commit to memory: got {hex(committed)}, expected "
+        "0x6677ccbb -- mem[a+2]/mem[a+3] likely went out of range instead "
+        "of wrapping"
+    )

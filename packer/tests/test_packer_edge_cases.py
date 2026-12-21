@@ -307,12 +307,12 @@ def test_duplicate_label_raises():
 
 # ---------------------------------------------------------------------------
 # Invariant 6: memory ordering (integration level, see test_hazards.py for
-# the unit-level predicate tests). Updated 2026-12-18: rtl/quadra_mem.sv
-# now resolves store-then-store (WAW) and store-then-load (RAW) in
-# hardware regardless of address, so the packer no longer needs to prove
-# non-aliasing for those -- only a load-before-a-possibly-aliasing-store
-# ordering (WAR) is still blocked, since this write-first memory model
-# can't give that load the pre-bundle value it would need.
+# the unit-level predicate tests). Updated 2026-12-21: rtl/quadra_mem.sv
+# resolves every same-bundle load/store pairing in hardware regardless of
+# slot order or address (store-then-store WAW, store-then-load RAW, and
+# load-before-a-possibly-aliasing-store WAR, via nearest-preceding-store-
+# wins forwarding), so the packer places no memory-ordering restriction
+# at all -- see reports/mem_war_relaxation_study.html.
 # ---------------------------------------------------------------------------
 
 def test_aliasing_stores_now_co_bundle():
