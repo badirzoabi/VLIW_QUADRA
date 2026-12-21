@@ -330,17 +330,20 @@ def test_aliasing_stores_now_co_bundle():
     assert mnems(bundles[0])[:4] == ["SW", "SW", "ADD", "ADD"]
 
 
-def test_load_before_aliasing_store_kept_out_of_same_bundle():
+def test_load_before_aliasing_store_now_co_bundles():
+    # Updated 2026-12-21: this same-bundle WAR ordering is now allowed --
+    # hardware gives the load the pre-bundle value regardless (see
+    # hazards.py's module docstring and verif/cocotb/
+    # test_mem_bundle_matrix.py). It no longer needs to be kept apart, so
+    # a single bundle holding all 4 is both possible and expected here.
     bundles, _ = pack_asm("""
         LW x1, 0(x2)
         SW x3, 0(x2)
         ADD x4, x5, x6
         ADD x7, x8, x9
     """)
-    for b in bundles:
-        mnems_in_bundle = [s.mnemonic for s in b.slots if not s.is_nop]
-        if "LW" in mnems_in_bundle:
-            assert "SW" not in mnems_in_bundle
+    assert len(bundles) == 1
+    assert mnems(bundles[0])[:4] == ["LW", "SW", "ADD", "ADD"]
 
 
 def test_disjoint_stores_do_co_bundle():

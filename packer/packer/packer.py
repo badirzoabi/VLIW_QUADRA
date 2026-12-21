@@ -224,3 +224,37 @@ def assemble(instructions: List[Instruction]) -> Tuple[List[Bundle], List[int]]:
     for b in bundles:
         words.extend(b.encode_words())
     return bundles, words
+
+
+def assemble_prepacked(instructions: List[Instruction]) -> Tuple[List[Bundle], List[int]]:
+    """Counterpart to assemble() for a program that has ALREADY been
+    scheduled (e.g. parsed back from pack_cli.py's packed output via
+    disasm.render_packed): instead of running pack()'s scheduler, trusts
+    the input's own flat order as the final bundle/slot grouping, 4
+    instructions at a time. Only resolve_addresses_and_immediates runs
+    (branch/jump deltas still need recomputing against whatever addresses
+    this particular grouping produces). Raises PackerError if the length
+    isn't a multiple of SLOTS_PER_BUNDLE."""
+    instructions = list(instructions)
+    if len(instructions) % SLOTS_PER_BUNDLE != 0:
+        raise PackerError(
+            f"assemble_prepacked: {len(instructions)} instructions is not a "
+            f"multiple of {SLOTS_PER_BUNDLE} -- not a valid prepacked program "
+            f"(every bundle must have exactly {SLOTS_PER_BUNDLE} slots, NOP-padded)")
+    _build_label_info(instructions)
+
+    bundles: List[Bundle] = []
+    for bundle_idx in range(len(instructions) // SLOTS_PER_BUNDLE):
+        slots = instructions[bundle_idx * SLOTS_PER_BUNDLE:(bundle_idx + 1) * SLOTS_PER_BUNDLE]
+        for slot_idx, instr in enumerate(slots):
+            instr.bundle_index = bundle_idx
+            instr.slot_index = slot_idx
+        bundle = Bundle(bundle_idx, slots)
+        bundle.validate_shape()
+        bundles.append(bundle)
+
+    resolve_addresses_and_immediates(bundles)
+    words: List[int] = []
+    for b in bundles:
+        words.extend(b.encode_words())
+    return bundles, words

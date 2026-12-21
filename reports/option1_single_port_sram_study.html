@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QUADRA — Option 1 (Single-Port SRAM) Throughput Study (2026-12-20)</title>
+<style>
+  :root {
+    --ink: #0f172a; --ink-secondary: #334155; --ink-muted: #64748b;
+    --surface: #ffffff; --surface-alt: #f8fafc; --border: #e2e8f0;
+    --b2-hue: #2563eb; --good: #16a34a; --bad: #dc2626;
+  }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: var(--ink); background: var(--surface);
+         margin: 0; padding: 32px 40px 64px; max-width: 1000px; margin-inline: auto; }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  .subtitle { color: var(--ink-muted); margin-top: 0; margin-bottom: 28px; }
+  h2 { font-size: 1.15em; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-top: 38px; }
+  .callout { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 8px;
+             padding: 16px 20px; margin: 16px 0; }
+  .callout.headline { border-left: 4px solid var(--good); }
+  .callout.decided { border-left: 4px solid var(--bad); background: #fef2f2; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.9em; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-secondary); font-weight: 600; background: var(--surface-alt); }
+  td.good { color: var(--good); font-weight: 600; }
+  td.bad { color: var(--bad); font-weight: 600; }
+  td.flat { color: var(--ink-muted); }
+  code { background: var(--surface-alt); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  p.small { color: var(--ink-muted); font-size: 0.88em; }
+</style>
+</head>
+<body>
+
+<h1>QUADRA — Option 1 (Single-Port SRAM) Throughput Study</h1>
+<p class="subtitle">One of three candidate fixes for the data-memory port-count gap (<code>quadra_mem.sv</code> currently behaves as an 8-ported, 4-read/4-write array — not something any standard SRAM compiler offers off the shelf). Option 1: restrict the packer to at most one memory-class instruction per bundle, matching a plain single-port (R xor W) SRAM. This study measures what that restriction actually costs on real hardware, before deciding anything.</p>
+
+<div class="callout decided">
+<strong>Decided, 2026-12-21 — not pursued.</strong> The supervisor directed implementing all memories as flip-flop arrays (the lab's SRAM compiler requires sampling registers before/after the macro and was judged too complex to use correctly; area is explicitly a non-concern since this design is never fabricated). No RTL change was needed either way: <code>quadra_mem.sv</code> and <code>quadra_imem.sv</code> were always plain behavioral arrays, never an SRAM macro instantiation. A flip-flop array has no SRAM-style port-count limit, so the port-count gap this study exists to work around is moot, and the restriction below is not being applied — kept here as a record of what it would have cost.
+</div>
+
+<div class="callout headline">
+<strong>Headline:</strong> measured on the real RTL, cycle-for-cycle, across all 18 kernels: Option 1 costs only <strong>+4.6% more total cycles</strong> (224,055 &rarr; 234,418). That's far smaller than it first looked: a static bundle-count comparison alone said <strong>+54.6%</strong> — but bundle count treats every kernel equally regardless of how many times its code actually runs, and the few large, loop-dominated kernels that account for the overwhelming majority of real cycles (<code>crc32</code>, <code>rv_qsort</code>, <code>rv_rsort</code>, <code>md5sum</code>, <code>rv_multiply</code> — 97% of all cycles in this suite) are barely touched: +0.0% to +10.7%. Against the baseline scalar core, QUADRA's aggregate speedup drops only slightly, from <strong>2.64&times; to 2.52&times;</strong> — still a large, multi-times win on every single kernel, with the two smallest/most memory-dense micro-kernels (<code>vector_add</code>, <code>memcpy</code>) absorbing the only real speedup losses.
+</div>
+
+<h2>Why this study</h2>
+<p>The current <code>quadra_mem.sv</code> allows all 4 slots to independently load or store, to independent addresses, every cycle — functionally an 8-port (4R+4W) memory. Real SRAM compilers (the kind that would actually back this in Tower 0.18&micro;m) offer single-port or dual-port macros as catalog IP, not 8-port. Before picking a fix, it's worth knowing exactly what each option costs. This is Option 1's number — see <code>LOG.md</code> 2026-12-20 for the other two candidates (a flip-flop register file, and a DMA/multi-pumped-SRAM scheme) and why each is gated on information we don't have yet (real FF area, real SRAM/core Fmax).</p>
+
+<h2>Method</h2>
+<p>No RTL change needed: Option 1 is strictly a subset of what the current adapter already executes. Monkeypatched <code>packer/packer/hazards.py</code>'s <code>has_bundle_conflict</code> for the duration of the study only (never written to disk) to additionally forbid any candidate load/store from joining a bundle that already has <em>any</em> load/store in it — regardless of address, since the restriction here is pure port count, not aliasing. Ran the real packer on all 18 kernels under both the current rule and this one, then ran <strong>every one of the 36 resulting programs (18 kernels &times; 2 variants) on the real adapter RTL</strong>, measuring actual cycles-to-DONE and checking each result against the kernel's own hand-computed expected values.</p>
+
+<h2>Results: all 18 kernels, real measured cycles, baseline, and speedup</h2>
+<p>Baseline cycles are the scalar <code>riscv-simple-sv</code> core's measured cycles for the identical program (<code>reports/benchmark_report.html</code>, 2026-12-19 re-measurement — untouched by this study, since baseline never runs QUADRA's packer at all).</p>
+<table>
+<thead><tr><th>kernel</th><th>baseline cycles</th><th>QUADRA cycles (current)</th><th>QUADRA cycles (option 1)</th><th>speedup (current)</th><th>speedup (option 1)</th></tr></thead>
+<tbody>
+<tr><td>vector_add</td><td>72</td><td>21</td><td>48</td><td class="good">3.43&times;</td><td class="bad">1.50&times;</td></tr>
+<tr><td>dot_product</td><td>48</td><td>16</td><td>26</td><td class="good">3.00&times;</td><td class="bad">1.85&times;</td></tr>
+<tr><td>fir4</td><td>81</td><td>22</td><td>31</td><td class="good">3.68&times;</td><td class="good">2.61&times;</td></tr>
+<tr><td>matmul2x2</td><td>75</td><td>20</td><td>30</td><td class="good">3.75&times;</td><td class="good">2.50&times;</td></tr>
+<tr><td>memcpy</td><td>44</td><td>14</td><td>37</td><td class="good">3.14&times;</td><td class="bad">1.19&times;</td></tr>
+<tr><td>independent_alu</td><td>40</td><td>13</td><td>24</td><td class="good">3.08&times;</td><td class="bad">1.67&times;</td></tr>
+<tr><td>sequential_sum</td><td>65</td><td>19</td><td>30</td><td class="good">3.42&times;</td><td class="good">2.17&times;</td></tr>
+<tr><td>median</td><td>233</td><td>110</td><td>116</td><td class="good">2.12&times;</td><td class="good">2.01&times;</td></tr>
+<tr><td>vvadd_loop</td><td>576</td><td>208</td><td>240</td><td class="good">2.77&times;</td><td class="good">2.40&times;</td></tr>
+<tr><td>dot_loop</td><td>580</td><td>208</td><td>240</td><td class="good">2.79&times;</td><td class="good">2.42&times;</td></tr>
+<tr><td>fir_loop</td><td>2,436</td><td>883</td><td>1,011</td><td class="good">2.76&times;</td><td class="good">2.41&times;</td></tr>
+<tr><td>matmul_loop</td><td>4,377</td><td>1,641</td><td>1,857</td><td class="good">2.67&times;</td><td class="good">2.36&times;</td></tr>
+<tr><td>rv_qsort</td><td>80,355</td><td>36,123</td><td>38,248</td><td class="good">2.22&times;</td><td class="good">2.10&times;</td></tr>
+<tr><td>rv_rsort</td><td>154,934</td><td>45,446</td><td>50,327</td><td class="good">3.41&times;</td><td class="good">3.08&times;</td></tr>
+<tr><td>rv_towers</td><td>20,499</td><td>8,312</td><td>10,379</td><td class="good">2.47&times;</td><td class="good">1.98&times;</td></tr>
+<tr><td>rv_multiply</td><td>56,415</td><td>19,620</td><td>19,878</td><td class="good">2.88&times;</td><td class="good">2.84&times;</td></tr>
+<tr><td>crc32</td><td>176,442</td><td>77,995</td><td>77,997</td><td class="good">2.26&times;</td><td class="good">2.26&times;</td></tr>
+<tr><td>md5sum</td><td>93,515</td><td>33,384</td><td>33,899</td><td class="good">2.80&times;</td><td class="good">2.76&times;</td></tr>
+<tr><td><strong>TOTAL / aggregate</strong></td><td><strong>590,787</strong></td><td><strong>224,055</strong></td><td><strong>234,418</strong></td><td class="good"><strong>2.64&times;</strong></td><td class="good"><strong>2.52&times;</strong></td></tr>
+</tbody>
+</table>
+<p class="small">All 36 QUADRA runs (18 kernels &times; 2 variants) also matched their kernel's own hand-computed expected memory values — Option 1's packing is functionally correct everywhere, not just fast or slow. Aggregate speedup = total baseline cycles &divide; total QUADRA cycles, same convention as <code>benchmark_report.html</code>.</p>
+<p>Only <code>vector_add</code> (3.43&times;&rarr;1.50&times;) and <code>memcpy</code> (3.14&times;&rarr;1.19&times;) lose most of their advantage — both are short, straight-line, almost-all-load/store micro-kernels with essentially no ALU-only code to absorb the restriction into. <code>dot_product</code> and <code>independent_alu</code> lose a meaningful chunk too (3.00&times;&rarr;1.85&times;, 3.08&times;&rarr;1.67&times;) but stay comfortably &gt;1&times;. Every other kernel — including every large, realistic, loop-based or recursive one — keeps the large majority of its speedup (2.0&times;&ndash;3.1&times;), several barely moving at all (<code>crc32</code> 2.26&times;&rarr;2.26&times;, <code>rv_multiply</code> 2.88&times;&rarr;2.84&times;).</p>
+
+<h2>Why this is so much smaller than the bundle-count number</h2>
+<p>Bundle count is a <em>static</em> metric: it counts lines of scheduled code once, regardless of how many times that code actually executes. Cycle count is <em>dynamic</em>: it's weighted by real execution frequency. Most of this suite's real runtime is dominated by a handful of kernels with tight, heavily-iterated loops (<code>crc32</code> processes its input one bit at a time in a loop that dominates its 77,995-cycle runtime off a static program of only 46 bundles) — and in those loops, memory ops are often already spread across different bundles for other scheduling reasons (latency, register dependencies), so Option 1's restriction frequently costs nothing extra once a loop is actually running, even though the one-time static schedule for that loop's body did grow. The kernels that *are* hit hard in percentage terms (<code>memcpy</code>, <code>vector_add</code>, the other small hand-written ones) are short, straight-line, load/store-dense code with no significant loop to amortize the one-time static cost over — real for those kernels specifically, but a small slice of this suite's total cycles.</p>
+<p class="small">For reference, the original static bundle-count comparison (no RTL run, pure packer scheduling) showed +54.6% total bundles (1,327 &rarr; 2,052) across the same 18 kernels — useful as a quick, cheap signal that something real is happening, but not a substitute for the real, dynamically-weighted cycle measurement above.</p>
+
+<h2>Bottom line</h2>
+<p>Option 1 is the cheapest and safest to actually build — a plain single-port SRAM is standard catalog IP, and the packer change is mechanical (a stricter, not more complex, bundle-conflict rule). The measured real cost, weighted by actual execution, is modest: <strong>+4.6% total cycles</strong> across the full suite, and QUADRA keeps the large majority of its advantage over the baseline — aggregate speedup <strong>2.64&times; &rarr; 2.52&times;</strong>, with every kernel still &gt;1&times; and most still &gt;2&times;. This materially changes the earlier static-bundle-count framing — Option 1 looks considerably more attractive than a +54.6%-bundles number alone would suggest. The only kernels that take a real hit are the smallest, most memory-dense micro-kernels (<code>vector_add</code>, <code>memcpy</code>), which is a reasonable, bounded price if this course's actual workloads look more like the large/realistic kernels than like those two. Still open: options 2 and 3 remain gated on information we don't have yet (real FF area; real SRAM and core Fmax) — see <code>LOG.md</code> 2026-12-20 — but Option 1 is now backed by a real, full-suite, real-RTL, baseline-compared number, not an estimate.</p>
+
+</body>
+</html>

@@ -26,20 +26,27 @@
 //     scanning only slots *older* than the requesting load (lower slot
 //     index = earlier in program order, Section 1).
 //   - WAR (a load in the same bundle as a LATER-slot store to an
-//     overlapping address): NOT hardware-resolved, and cannot be cheaply
-//     made so. `mem[]` is a plain array with a synchronous (NBA) write
-//     and a combinational read of the same storage -- that is a
-//     write-first/write-through memory: by the time any reader's result
-//     is latched at the end of this cycle, the storage already reflects
-//     every store that touched it THIS cycle, regardless of which slot
-//     issued the read. There is no "this load is older, so it still sees
-//     the pre-bundle value" behavior without separately staging/capturing
-//     the old data per address -- real extra hardware this project does
-//     not build. The packer therefore still has to prevent exactly this
-//     one ordering (a load at a lower slot index than a possibly-
-//     overlapping-address store); see has_bundle_conflict() in
-//     packer/packer/hazards.py, which now only blocks this one direction
-//     instead of any same-bundle memory pairing.
+//     overlapping address): this module's own slot_w OUTPUT WIRE is
+//     write-first/write-through if probed directly with no downstream
+//     register (`mem[]` is a plain array: synchronous NBA write,
+//     combinational read of the same storage) -- a prior version of this
+//     comment concluded from that wire-level fact alone that the load
+//     sees the same-cycle store's new data and called this a real
+//     hazard. That conclusion was WRONG (2026-12-20, LOG.md): verified
+//     through the real downstream MEM/WB pipeline register instead
+//     (verif/cocotb/test_mem.py's test_same_bundle_war_* tests -- exact-
+//     address, partial-byte-overlap, and WAR-combined-with-WAW, all
+//     passing), the value actually latched is the PRE-bundle one. Why:
+//     this module's own store-commit always_ff and the downstream
+//     MEM/WB register's always_ff are both triggered by the SAME posedge
+//     and both compute their next value from PRE-edge signals, before
+//     mem[]'s NBA write ever applies -- the write-through behavior the
+//     bare wire shows only appears in a later delta-cycle, after both
+//     registers have already captured. The packer (has_bundle_conflict()
+//     in packer/packer/hazards.py) still forbids scheduling this ordering
+//     as of this writing; whether to relax it (the same shape as the
+//     2026-12-19 register WAR/WAW relaxation) is a separate, not-yet-made
+//     decision.
 //
 // SPEC.md specifies the 4 ports only as an interface; the byte-addressed
 // array here is a self-contained behavioural stand-in for lint/elaboration

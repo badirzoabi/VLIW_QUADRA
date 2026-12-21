@@ -143,3 +143,112 @@ async def test_load_latency_wb_fwd_two_bundles_behind(dut):
     prog = setup_base + [load, filler, consumer] + [isa.bundle() for _ in range(2)] + [dump]
     await _run_and_drain(h, prog, drain_cycles=6)
     assert h.get_dmem_word(BASE + 0x510) == 0x12345678
+
+
+@cocotb.test()
+async def test_same_bundle_war_reads_pre_bundle_value_full_pipeline(dut):
+    """2026-12-20 finding: quadra_mem.sv's own header, hazards.py's
+    docstring, SPEC.md and test_mem_adapter.py's unit-level
+    test_load_then_store_same_bundle_is_write_through_not_stale all claim
+    an earlier-slot load sharing a bundle with a later-slot store to the
+    same address sees the store's NEW data (write-through), and that this
+    is why the packer must still forbid that ordering. That claim was
+    checked only by probing quadra_mem's slot_w OUTPUT WIRE directly, with
+    no downstream register -- a same-cycle comb-settle artifact, not what
+    the real pipeline latches. Driven through the real MEM/WB pipeline
+    register (quadra_top_adapter.sv's memwb_q, an always_ff @(posedge
+    clk) fed by quadra_mem's slot_w), via a hand-built bundle that bypasses
+    the packer (isa.bundle() directly, since the packer still refuses to
+    schedule this pairing): the load's value, AS ACTUALLY LATCHED into the
+    register file, is the PRE-bundle value, not the same-cycle store's.
+    Verilog NBA semantics explain why: quadra_mem's own store-commit
+    always_ff and the downstream memwb_q always_ff are both triggered by
+    the SAME posedge and both compute their next value from PRE-edge
+    signals (slot_e / slot_w), before mem[]'s NBA write ever applies --
+    the write-through behavior the wire-level test sees only shows up in
+    a LATER delta-cycle, after this edge's register captures already
+    happened, so no real downstream register ever observes it. This
+    means the packer's same-bundle load-before-store restriction (the
+    directional has_bundle_conflict check in hazards.py) may be
+    unnecessarily conservative, the same way the register WAR/WAW
+    restriction was before the 2026-12-19 relaxation -- see LOG.md. Not
+    yet acted on: pinning the finding here, not changing hazards.py."""
+    h = await _setup(dut)
+    addr = 0x700
+    h.set_dmem_word(BASE + addr, 0x11111111)
+    setup_base = isa.li_bundles(1, BASE)
+    setup_val = isa.bundle(isa.addi(3, 0, 0x22))  # x3 = 0x22, slot1's store data
+    war = isa.bundle(
+        slot0=isa.lw(20, 1, addr),   # earlier slot: load from addr (pre-bundle = 0x11111111)
+        slot1=isa.sw(1, 3, addr),    # later slot: store 0x22 to the same addr
+    )
+    dump = isa.bundle(isa.sw(1, 20, addr + 0x10))
+    prog = setup_base + [setup_val, isa.bundle(), war] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=6)
+    loaded = h.get_dmem_word(BASE + addr + 0x10)
+    stored = h.get_dmem_word(BASE + addr)
+    assert loaded == 0x11111111, (
+        f"expected the load to see the pre-bundle value, got {hex(loaded)}"
+    )
+    assert stored == 0x22, f"expected the store to still commit, got {hex(stored)}"
+
+
+@cocotb.test()
+async def test_same_bundle_war_partial_overlap_full_pipeline(dut):
+    """Closes gap #1 from the 2026-12-20 WAR finding above: the earlier
+    test only covered exact-address, full-word-vs-full-word. Here slot0
+    is a full-word LW and slot1 is a single-byte SB landing INSIDE that
+    word's range (addr+2 of 4), a partial overlap. resolve_byte()'s
+    default fallback (mem[] directly, no forwarding for a *later* slot)
+    applies per byte regardless of width, so the pre-bundle full word
+    should come through unmodified by the later partial store, same as
+    the exact-overlap case."""
+    h = await _setup(dut)
+    addr = 0x710
+    h.set_dmem_word(BASE + addr, 0x11223344)
+    setup_base = isa.li_bundles(1, BASE)
+    setup_val = isa.bundle(isa.addi(3, 0, 0x99))  # x3 = 0x99, slot1's store byte
+    war = isa.bundle(
+        slot0=isa.lw(20, 1, addr),       # earlier slot: full-word load
+        slot1=isa.sb(1, 3, addr + 2),    # later slot: single byte, inside the word
+    )
+    dump = isa.bundle(isa.sw(1, 20, addr + 0x10))
+    prog = setup_base + [setup_val, isa.bundle(), war] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=6)
+    loaded = h.get_dmem_word(BASE + addr + 0x10)
+    stored = h.get_dmem_word(BASE + addr)
+    assert loaded == 0x11223344, (
+        f"expected the load to see the pre-bundle word untouched by the "
+        f"later partial-byte store, got {hex(loaded)}"
+    )
+    # addr+2's byte (0x22) is replaced by 0x99: 0x11_22_33_44 -> 0x11_99_33_44.
+    assert stored == 0x11993344, f"expected the byte store to still commit, got {hex(stored)}"
+
+
+@cocotb.test()
+async def test_same_bundle_war_plus_waw_full_pipeline(dut):
+    """Closes gap #2 from the 2026-12-20 WAR finding above: an earlier
+    load with TWO later-slot stores to the same address (the WAW
+    direction, already independently proven to resolve via highest-
+    slot-index-wins) -- does the load still see the pre-bundle value
+    with two conflicting later writers present, not just one."""
+    h = await _setup(dut)
+    addr = 0x720
+    h.set_dmem_word(BASE + addr, 0x11111111)
+    setup_base = isa.li_bundles(1, BASE)
+    setup_vals = isa.bundle(isa.addi(3, 0, 0x22), isa.addi(4, 0, 0x33))
+    war_waw = isa.bundle(
+        slot0=isa.lw(20, 1, addr),   # earlier slot: load (pre-bundle = 0x11111111)
+        slot1=isa.sw(1, 3, addr),    # later slot: store 0x22
+        slot2=isa.sw(1, 4, addr),    # later-still slot: store 0x33 (wins the WAW over slot1)
+    )
+    dump = isa.bundle(isa.sw(1, 20, addr + 0x10))
+    prog = setup_base + [setup_vals, isa.bundle(), war_waw] + [isa.bundle() for _ in range(3)] + [dump]
+    await _run_and_drain(h, prog, drain_cycles=6)
+    loaded = h.get_dmem_word(BASE + addr + 0x10)
+    stored = h.get_dmem_word(BASE + addr)
+    assert loaded == 0x11111111, (
+        f"expected the load to see the pre-bundle value despite two later "
+        f"conflicting stores, got {hex(loaded)}"
+    )
+    assert stored == 0x33, f"expected the higher-slot store to win the WAW, got {hex(stored)}"

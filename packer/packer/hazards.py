@@ -3,24 +3,33 @@ Dependency / resource-hazard checks, implementing SPEC.md Section 7's
 packer-trusted invariants #1 (within-bundle independence), #3
 (cross-bundle latency) and #6 (memory ordering).
 
-Invariant #6 update (LOG.md 2026-12-14/18): rtl/quadra_mem.sv now has a
-byte-range-aware store-to-load forwarding network plus per-byte WAW
-priority, so the packer no longer has to prove two memory-class slots in
-a bundle can't alias in order to co-bundle them -- hardware resolves
-store-then-store (WAW) and store-then-load (RAW) correctly regardless of
-address, including partial sub-word overlap. The ONE ordering hardware
-cannot resolve is a load at a *lower* slot index than a store to a
-possibly-overlapping address (WAR): quadra_mem.sv's backing array is
-write-first/write-through (synchronous write, combinational read of the
-same storage), so by the end of the cycle every reader sees that store's
-new data regardless of slot order -- there is no "older slot, sees old
-data" behavior without real additional staging hardware this project does
-not build. So has_bundle_conflict below keeps exactly one directional,
-purely-syntactic memory check: a candidate STORE may not join a bundle
-that already has an EARLIER-slot LOAD to a possibly-overlapping address.
-Every other same-bundle memory pairing (store-store, store-then-load,
-load-load) is unconditionally allowed on the memory-ordering front now
-(register conflicts, checked separately, still apply as always).
+Invariant #6 update (LOG.md 2026-12-14/18, relaxed fully 2026-12-21):
+rtl/quadra_mem.sv now has a byte-range-aware store-to-load forwarding
+network plus per-byte WAW priority, so the packer no longer has to prove
+two memory-class slots in a bundle can't alias in order to co-bundle
+them -- hardware resolves store-then-store (WAW) and store-then-load
+(RAW) correctly regardless of address, including partial sub-word
+overlap. has_bundle_conflict used to also keep one directional,
+purely-syntactic memory check: a candidate STORE could not join a bundle
+that already had an EARLIER-slot LOAD to a possibly-overlapping address
+(the WAR direction). That check is now REMOVED (2026-12-21): all 16
+possible same-bundle load/store slot patterns (every assignment of
+load/store across the 4 slots) were enumerated and verified correct
+through the real MEM/WB pipeline register (verif/cocotb/
+test_mem_bundle_matrix.py, superseding the narrower test_same_bundle_war_*
+set in test_mem.py), for every degree of address aliasing (all 4 slots to
+one address, 3-of-4, 2-of-4, none). The governing rule, confirmed by
+every case: a load forwards from its nearest preceding (lower-slot-index)
+same-address store if one exists in the bundle, else it reads memory
+unaffected by ANY later-slot store, regardless of how many later stores
+exist or what they write -- because quadra_mem's own store-commit
+always_ff and the downstream MEM/WB register's always_ff are both
+triggered by the same posedge and both compute their next value from
+pre-edge signals, before mem[]'s NBA write ever applies. There is now no
+packer-side memory-ordering restriction left at all: every same-bundle
+memory pairing (store-store, store-then-load, load-then-store,
+load-load) is unconditionally allowed (register conflicts, checked
+separately, still apply as always).
 
 Invariant #1 update (SPEC.md Section 7, 2026-12-19): only RAW is still a
 packer-trusted exclusion. WAR and WAW within a bundle are both now
@@ -138,29 +147,18 @@ def may_alias(a: Instruction, b: Instruction) -> bool:
 
 def has_bundle_conflict(candidate: Instruction, already_in_bundle) -> bool:
     """True if `candidate` cannot join a bundle alongside every
-    instruction currently in `already_in_bundle` (register hazard, or the
-    one still-packer-owned memory-ordering case below).
+    instruction currently in `already_in_bundle` (register hazard only --
+    see module docstring's 2026-12-21 update: there is no packer-owned
+    memory-ordering restriction left; every same-bundle load/store
+    pairing is hardware-resolved regardless of slot order or address).
 
     `already_in_bundle` must be in slot order (oldest/lowest-slot first --
     true of `chosen` in packer.py, which builds it by appending accepted
-    candidates in scan order). That lets this function treat "earlier in
-    the list" as "earlier in program order", which is what the
-    directional memory check needs.
+    candidates in scan order), matching has_register_conflict's
+    (earlier, later) parameter order below.
     """
     for other in already_in_bundle:
-        # other is earlier in program order than candidate (see docstring
-        # above), matching has_register_conflict's (earlier, later)
-        # parameter order.
         if has_register_conflict(other, candidate):
-            return True
-        # Memory ordering (SPEC.md Section 7 invariant 6, see module
-        # docstring): hardware now resolves store-then-store (WAW) and
-        # store-then-load (RAW) regardless of address, so only one
-        # direction is still unsafe -- a STORE candidate joining a bundle
-        # that already has an EARLIER-slot LOAD to a possibly-overlapping
-        # address. That load would need to observe the pre-bundle value,
-        # which this write-first memory model cannot give it.
-        if candidate.is_store and other.is_load and may_alias(candidate, other):
             return True
     return False
 

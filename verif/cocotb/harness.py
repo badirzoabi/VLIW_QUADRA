@@ -2,7 +2,11 @@
 Shared cocotb testbench harness for QUADRA.
 
 Drives the DUT interface defined in verif/DUT_INTERFACE.md:
-  - acts as the instruction memory (combinational response to if_addr)
+  - acts as the instruction memory (combinational response to if_addr) --
+    only for verif/stub/quadra_stub.sv and any DUT with no u_imem instance;
+    for a real rtl/quadra_imem.sv instance (2026-12-20, LOG.md), a program is
+    loaded by poking u_imem's own internal array directly instead (see
+    load_program/set_imem below), and nothing drives if_addr/if_data at all
   - acts as the 4-port data memory -- for verif/stub/quadra_stub.sv, via
     the external dmem_* ports (combinational response to dmem_addr_i/
     dmem_re_i; captures writes on dmem_we_i); for
@@ -45,6 +49,11 @@ class Harness:
         # between them once, from whichever ports/instances actually exist
         # on whatever DUT got elaborated.
         self._real_mem = hasattr(self.dut, "u_mem")
+        # rtl/quadra_imem.sv (2026-12-20, LOG.md) is a real RTL instance too,
+        # same shape as u_mem above -- load_program()/set_imem() poke its
+        # `mem[]` array directly instead of populating the self.imem dict,
+        # and _imem_driver() (the Python BFM) is skipped entirely.
+        self._real_imem = hasattr(self.dut, "u_imem")
 
     # ---------------------------------------------------------- lifecycle --
     def start_clock(self):
@@ -77,6 +86,14 @@ class Harness:
             # reverted, LOG.md) risked letting a real clock edge slip in
             # and breaking every other test's exact cycle-count contract.
             self._mem_array_clear()
+        if self._real_imem:
+            # Same reasoning and same technique as _mem_array_clear() above,
+            # for u_imem's own persistent-across-tests `mem[]` array -- a
+            # later test's speculative/soon-to-be-squashed fetch could
+            # otherwise transiently read an earlier test's leftover bundle at
+            # an address it never itself wrote. NOP_BUNDLE (not 0), to match
+            # _imem_driver()'s own default-content convention exactly.
+            self._imem_array_clear()
         self.dut.rst_n.value = 1
         # Deliberately do NOT consume another RisingEdge here: doing so
         # would let the DUT run one live (post-reset) cycle before the
@@ -86,7 +103,11 @@ class Harness:
         # first `await RisingEdge(...)` is cycle 0 of normal operation.
 
     def start_memory_drivers(self):
-        cocotb.start_soon(self._imem_driver())
+        if not self._real_imem:
+            cocotb.start_soon(self._imem_driver())
+        # _real_imem: nothing to drive -- the real quadra_imem.sv instance
+        # (u_imem) answers if_addr on its own; load_program()/set_imem()
+        # below poke its mem[] array directly instead.
         if not self._real_mem:
             for i in range(4):
                 cocotb.start_soon(self._dmem_port_driver(i))
@@ -213,11 +234,32 @@ class Harness:
         """bundles: list of 128-bit ints. Installed at base_addr, base_addr+16, ..."""
         addr = base_addr
         for b in bundles:
-            self.imem[addr] = b
+            self.set_imem(addr, b)
             addr += 16
 
     def set_imem(self, addr, bundle_val):
-        self.imem[addr & 0xFFFFFFF0] = bundle_val
+        a = addr & 0xFFFFFFF0
+        if self._real_imem:
+            self._imem_array_write(a, bundle_val)
+        else:
+            self.imem[a] = bundle_val
+
+    # ---------------------------------------------- real-imem (u_imem) access --
+    # _real_imem mode only: u_imem is the actual rtl/quadra_imem.sv instance
+    # (IMEM_BYTES=65536 -- AW=16, same default as quadra_mem.sv), addressed
+    # bundle-at-a-time by if_addr[15:4] (that module's own `mem[if_addr[AW-1:4]]`).
+    # setimmediatevalue(), same reasoning as _mem_array_write_word_aligned's
+    # own comment above: no clock edge to wait out, and must be visible
+    # immediately to both the RTL and the next Python-side read.
+    def _imem_array_write(self, addr, bundle_val):
+        idx = (addr & 0xFFFF) >> 4
+        v = bundle_val & ((1 << 128) - 1)
+        self.dut.u_imem.mem[idx].setimmediatevalue(v)
+
+    def _imem_array_clear(self):
+        mem = self.dut.u_imem.mem
+        for i in range(0x10000 // 16):
+            mem[i].setimmediatevalue(NOP_BUNDLE)
 
     # ---------------------------------------------- real-mem (u_mem) access --
     # _real_mem mode only: u_mem is the actual rtl/quadra_mem.sv instance

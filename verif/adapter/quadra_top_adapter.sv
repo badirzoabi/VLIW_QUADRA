@@ -12,16 +12,15 @@
 // quadra_mem.sv instance here vs. the stub's own external-port model), so
 // no test file needs to change either way.
 //
-// One deliberate deviation from a literal transparent passthrough, forced
-// by how rtl/quadra_top.sv was built (self-contained behavioral imem with
-// no port-level interface) -- see LOG.md:
-//
-//  1. IF: rtl/quadra_if.sv already separates PC/mux logic from memory --
-//     it takes if_addr as an output and leaves the actual instruction
-//     array to the integrator (rtl/quadra_top.sv's own header says so).
-//     This adapter just routes if_addr out / if_data in as real ports
-//     instead of rtl/quadra_top.sv's internal $readmemh array. Zero
-//     semantic deviation: quadra_if's RTL runs completely unmodified.
+// IF (2026-12-20, LOG.md): rtl/quadra_imem.sv now runs HERE too, unmodified,
+// as a real instance (u_imem below) -- if_addr/if_data are purely internal
+// wires between quadra_if and quadra_imem, the same shape u_mem below has
+// always had for data memory. harness.py seeds a program through a
+// hierarchical reference to this instance (u_imem.mem), same XMR technique
+// as u_mem.mem. This adapter previously exposed if_addr/if_data as its own
+// top-level ports (a stand-in for the instruction memory rtl/quadra_top.sv
+// didn't yet have); that stopgap is gone now that a real quadra_imem.sv
+// exists -- see rtl/quadra_top.sv's own header.
 //
 // MEM (2026-12-19, LOG.md): rtl/quadra_mem.sv now runs HERE too,
 // unmodified, as a real instance (u_mem below) -- this used to be a
@@ -55,9 +54,6 @@ module quadra_top_adapter (
   input  logic         clk,
   input  logic         rst_n,
 
-  output logic [31:0]  if_addr,
-  input  logic [127:0] if_data,
-
   output logic         dbg_wb_valid_0, dbg_wb_valid_1, dbg_wb_valid_2, dbg_wb_valid_3,
   output logic [4:0]   dbg_wb_rd_0, dbg_wb_rd_1, dbg_wb_rd_2, dbg_wb_rd_3,
   output logic [31:0]  dbg_wb_data_0, dbg_wb_data_1, dbg_wb_data_2, dbg_wb_data_3,
@@ -69,8 +65,10 @@ module quadra_top_adapter (
 );
 
   // ===================================================================
-  // IF  (rtl/quadra_if.sv, unmodified)
+  // IF  (rtl/quadra_if.sv + rtl/quadra_imem.sv, unmodified)
   // ===================================================================
+  logic [31:0]  if_addr;
+  logic [127:0] if_data;
   logic [XLEN-1:0] if_pc_q;
 
   logic            id_predict_valid;
@@ -87,6 +85,11 @@ module quadra_top_adapter (
     .ex_redirect_target  (ex_redirect_target),
     .pc_q                (if_pc_q),
     .if_addr             (if_addr)
+  );
+
+  quadra_imem u_imem (
+    .if_addr (if_addr),
+    .if_data (if_data)
   );
 
   logic [XLEN-1:0] if_words [NSLOT];

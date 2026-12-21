@@ -5,30 +5,35 @@
 // IF/ID, ID/EX, EX/MEM, MEM/WB pipeline registers, the shared register
 // file, and the Section 8 branch-flush/predict control.
 //
-// Also instantiates a simple byte-addressed instruction memory as a
-// self-contained stand-in for the Section 2 "if_addr -> if_data,
-// single-cycle combinational" interface -- SPEC.md defines that
-// interface but not a concrete memory array; this lets the design
-// elaborate/lint and be simulated standalone. Swap IMEM_INIT_FILE (a
-// $readmemh hex image) to load a program.
+// Instruction memory is internal again (updated 2026-12-20, LOG.md,
+// superseding the previous external-if_addr/if_data stopgap from earlier
+// the same day): quadra_imem.sv (u_imem below) is a real, synthesizable,
+// single-port instruction memory -- fetch only ever issues one request per
+// cycle, so unlike data memory it needs no multi-port cell and no
+// top-level exposure to stay synthesizable. if_addr/if_data are now purely
+// internal wires between quadra_if and quadra_imem, the same shape data
+// memory (quadra_mem.sv, via u_mem) has always had. Loading a program is a
+// testbench/boot-time concern, not a datapath one -- see quadra_imem.sv's
+// own header.
 // =============================================================================
 
 import quadra_pkg::*;
 
 module quadra_top #(
-  parameter int    IMEM_BYTES     = 65536,
-  parameter int    DMEM_BYTES     = 65536,
-  parameter string IMEM_INIT_FILE = ""
+  parameter int DMEM_BYTES = 65536,
+  parameter int IMEM_BYTES = 65536
 ) (
-  input logic clk,
-  input logic rst_n
+  input  logic         clk,
+  input  logic         rst_n
 );
+
+  logic [31:0]  if_addr;
+  logic [127:0] if_data;
 
   // ===================================================================
   // IF
   // ===================================================================
   logic [XLEN-1:0] if_pc_q;
-  logic [XLEN-1:0] if_addr;
 
   logic            id_predict_valid;
   logic [XLEN-1:0] id_predicted_target;
@@ -46,24 +51,19 @@ module quadra_top #(
     .if_addr              (if_addr)
   );
 
-  // ---- behavioural instruction memory (self-contained stand-in) ----
-  localparam int AWI = $clog2(IMEM_BYTES);
-  logic [7:0] imem [IMEM_BYTES];
+  quadra_imem #(
+    .IMEM_BYTES (IMEM_BYTES)
+  ) u_imem (
+    .if_addr (if_addr),
+    .if_data (if_data)
+  );
 
-  initial begin
-    if (IMEM_INIT_FILE != "") $readmemh(IMEM_INIT_FILE, imem);
-  end
-
+  // ---- if_data word layout, Section 2: slot0 = if_data[31:0] ... slot3 = if_data[127:96] ----
   logic [XLEN-1:0] if_words [NSLOT];
-  always_comb begin
-    for (int s = 0; s < NSLOT; s++) begin
-      logic [XLEN-1:0] byte_addr;
-      logic [AWI-1:0]  a;
-      byte_addr = if_addr + 32'(s * 4);
-      a = byte_addr[AWI-1:0];
-      if_words[s] = {imem[a+3], imem[a+2], imem[a+1], imem[a]};
-    end
-  end
+  assign if_words[0] = if_data[31:0];
+  assign if_words[1] = if_data[63:32];
+  assign if_words[2] = if_data[95:64];
+  assign if_words[3] = if_data[127:96];
 
   // ===================================================================
   // IF/ID pipeline register, with the Section 8 ID-stage-predict and

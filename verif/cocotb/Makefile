@@ -5,18 +5,20 @@
 #
 # To run against the real Chip Designer RTL instead, point TOPLEVEL and
 # VERILOG_SOURCES at the adapter under verif/adapter/ -- NOT at
-# rtl/quadra_top.sv directly, which only exposes clk/rst_n (its instruction
-# memory is self-contained internally, with no port-level interface for
-# cocotb to drive). The adapter wires the real per-stage modules
-# (quadra_if/id/regfile/ex/mem/wb, unmodified -- quadra_mem.sv included,
-# 2026-12-19, LOG.md) to the same port list this Makefile's default stub
-# already uses, minus the stub's dmem_* ports (harness.py talks to the real
-# quadra_mem instance's internal array directly instead -- see that
-# adapter's header comment):
+# rtl/quadra_top.sv directly, which only exposes clk/rst_n (both its
+# instruction and data memory are internal RTL instances, with no
+# port-level interface for cocotb to drive). The adapter wires the real
+# per-stage modules (quadra_if/imem/id/regfile/ex/mem/wb, unmodified --
+# quadra_mem.sv since 2026-12-19, quadra_imem.sv since 2026-12-20, LOG.md)
+# to the same port list this Makefile's default stub already uses, minus
+# the stub's dmem_*/if_addr/if_data ports (harness.py talks to the real
+# quadra_mem/quadra_imem instances' internal arrays directly instead --
+# see that adapter's header comment):
 #
 #   make MODULE=test_branch_flush TOPLEVEL=quadra_top_adapter \
 #        VERILOG_SOURCES="$(abspath ../../rtl/quadra_pkg.sv) \
 #                          $(abspath ../../rtl/quadra_if.sv) \
+#                          $(abspath ../../rtl/quadra_imem.sv) \
 #                          $(abspath ../../rtl/quadra_id.sv) \
 #                          $(abspath ../../rtl/quadra_regfile.sv) \
 #                          $(abspath ../../rtl/quadra_ex.sv) \

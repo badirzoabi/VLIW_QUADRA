@@ -1203,3 +1203,251 @@ both gets a short entry here plus the full writeup there.
     path first, per this Makefile's own documented path-with-spaces
     limitation, then run against the real adapter RTL) -- one-command
     reruns instead of ad hoc shell invocations.
+
+## 2026-12-20
+
+- **[FINDING]** `quadra_mem.sv`'s header, `hazards.py`'s docstring,
+  SPEC.md, LOG.md (2026-12-18) and `test_mem_adapter.py`'s
+  `test_load_then_store_same_bundle_is_write_through_not_stale` all
+  claim an earlier-slot load sharing a bundle with a later-slot store
+  to the same address sees the store's NEW data ("write-through"), and
+  that this is why the packer must keep forbidding that ordering
+  (`has_bundle_conflict`'s one remaining directional memory check). That
+  claim was only ever checked by probing `quadra_mem`'s `slot_w` output
+  wire directly, with no downstream register (`quadra_mem_adapter.sv`,
+  unit-level, no IF/ID/EX/WB) -- a same-cycle comb-settle artifact, not
+  what the real pipeline latches. A new directed test driven through the
+  real MEM/WB pipeline register (`quadra_top.sv`'s/`quadra_top_adapter.sv`'s
+  `memwb_q`, an `always_ff @(posedge clk)` fed by `quadra_mem`'s
+  `slot_w`), bypassing the packer via a hand-built `isa.bundle()`, shows
+  the load's value as actually latched into the register file is the
+  PRE-bundle value, not the same-cycle store's -- the opposite of the
+  documented claim. Verilog NBA semantics explain why: `quadra_mem`'s own
+  store-commit `always_ff` and the downstream `memwb_q` `always_ff` are
+  both triggered by the same `posedge` and both compute their next value
+  from pre-edge signals, before `mem[]`'s NBA write ever applies; the
+  write-through behavior the wire-level test sees only shows up in a
+  later delta-cycle, after this edge's register captures already
+  happened. Added `test_same_bundle_war_reads_pre_bundle_value_full_pipeline`
+  in `verif/cocotb/test_mem.py`, passing, pinning this down. Suggests
+  the packer's same-bundle load-before-store restriction may be as
+  unnecessarily conservative as the register WAR/WAW restriction was
+  before the 2026-12-19 relaxation.
+  - Closed the two remaining edge cases the same day: added
+    `test_same_bundle_war_partial_overlap_full_pipeline` (full-word LW,
+    single-byte SB landing inside the word rather than at the exact same
+    address) and `test_same_bundle_war_plus_waw_full_pipeline` (one
+    load, TWO later conflicting stores -- WAR combined with WAW) to
+    `test_mem.py`, both through the real full pipeline. Both pass: the
+    load latches the pre-bundle value in both cases, and the higher-slot
+    store still correctly wins the WAW. All 8 tests in `test_mem.py`
+    pass.
+  - Corrected every stale artifact that had drawn the opposite
+    conclusion from the wire-level-only probe: `test_mem_adapter.py`'s
+    module docstring and its
+    `test_load_then_store_same_bundle_is_write_through_not_stale` test
+    (reframed as a true, narrow statement about the bare wire only, not
+    a hazard -- the test itself still passes unchanged), `quadra_mem.sv`'s
+    header comment, `hazards.py`'s module docstring and
+    `has_bundle_conflict`'s inline comment, and `SPEC.md`'s Section 5
+    data-memory entry plus its Open Questions history entry.
+  - **Not yet acted on**: `has_bundle_conflict`'s actual restriction
+    itself is unchanged -- the packer still forbids scheduling a load
+    before a possibly-aliasing same-bundle store, pending a deliberate
+    decision to relax it and a check of whether this pattern appears
+    often enough in the 18-kernel benchmark suite to be worth it.
+- **[CHANGE]** `rtl/quadra_top.sv`: instruction memory is now external.
+  `if_addr` (output) and `if_data` (input, 128-bit) are real top-level
+  ports -- the same names/widths `verif/adapter/quadra_top_adapter.sv`
+  has used since 2026-12-19 -- replacing the internal `$readmemh`-loaded
+  behavioral array and the `IMEM_BYTES`/`IMEM_INIT_FILE` parameters.
+  Reason: a top level with only `clk`/`rst_n` and no observable output
+  has nothing for a synthesis tool to keep (the whole core would be
+  optimized away), and an `initial`-block-loaded array has no
+  synthesizable equivalent -- this was a simulation/lint convenience
+  SPEC.md never required (confirmed: SPEC.md never mentions `quadra_top`
+  or `$readmemh` at all, only the abstract inter-stage IF interface),
+  and it stood in the way of the project's actual synthesis+P&R
+  requirement. `quadra_if.sv` needed zero changes -- it already treats
+  `if_addr`/`if_data` as the boundary to "the integrator." Data memory
+  (`quadra_mem.sv`, still instantiated internally via `u_mem`) is
+  unchanged -- SPEC.md's 4 generic per-slot ports are between MEM and
+  EX, not a top-level requirement, and bringing those out too is a
+  separate, not-yet-made change. Verified: Verilator `--lint-only`
+  clean, and -- for the first time -- `test_if` and `test_random` both
+  pass running directly against the real `quadra_top.sv` as `TOPLEVEL`
+  (no adapter needed at all for these two, since it now has real,
+  drivable ports). The existing full-pipeline test suite still runs
+  against `verif/adapter/quadra_top_adapter.sv` (which instantiates the
+  per-stage modules directly, not `quadra_top.sv`), so it is unaffected
+  by this change either way.
+- **[CHANGE]** Added an end-to-end CLI workflow: `code.S` -> pack ->
+  run -> report, in two pieces.
+  - `packer/pack_cli.py` (new): `python3 pack_cli.py code.S -o
+    code_packed.S`. Parses with `instruction.parse_asm` (already
+    supported a real text dialect with labels/branches, previously only
+    ever called from inside Python test files -- this is its first CLI
+    entry point), runs `pack()`, and writes the result back out as flat,
+    re-parseable asm text via a new disassembler (`packer/packer/
+    disasm.py`'s `render_packed`/`to_asm_line`, the exact inverse of
+    `parse_asm`'s grammar) -- exactly 4 instruction lines per bundle,
+    NOP-padded, one block per bundle, branch/JAL/AUIPC targets printed
+    as their symbolic label (never a resolved numeric delta) so the
+    file stays meaningful text. Also added `packer.packer.
+    assemble_prepacked()`: the counterpart to `assemble()` for a
+    program that's already been scheduled -- trusts the input's flat
+    order as the final bundle/slot grouping (4 at a time) instead of
+    re-running `pack()`'s scheduler on it, and only resolves branch/
+    jump deltas against that grouping. Round-trip verified: packing a
+    small program, writing it out, re-parsing it, and calling
+    `assemble_prepacked` produces byte-identical encoded words to
+    calling `assemble()` on the original program directly.
+  - `verif/cocotb/run_quadra.sh` + `verif/cocotb/test_quadra_cli_run.py`
+    (new): `bash run_quadra.sh code_packed.S [done_addr] [done_val]
+    [max_cycles] [baseline:0|1]`. Loads the packed program into the
+    real adapter RTL, runs until a DONE flag is stored (default addr
+    0x800001f8, val 1 -- the program must end with that store then an
+    infinite self-branch), and reports `cycles`/`bundles`/
+    `instructions`. By default also re-derives the equivalent flat
+    (NOP-stripped) program and runs it on the baseline scalar core via
+    a new `verif/bench/run_baseline_words.py` (a kernels.py-registry-
+    free generalization of `run_baseline_kernel.py`, taking a raw word
+    list instead of a kernel name), then diffs every memory address the
+    baseline's own live write-snoop recorded against QUADRA's value at
+    that same address (via `harness.py`'s existing `get_dmem_word`) --
+    no register-dump-tail convention needed, since the comparison is
+    memory-write-based, not a full-register dump. Requires data
+    addresses to be relative to 0x80000000 (the baseline's real data
+    region, same convention `verif/bench/kernels.py`'s kernels already
+    use) for the two cores' addresses to land on the same memory --
+    documented in both scripts' headers.
+  - Verified end-to-end: a small hand-written sum-1-to-5 program (12
+    instructions, LUI-materialized base, a backward-branch loop, 2
+    stores) packed into 7 bundles, ran in 29 QUADRA cycles vs. 58
+    baseline cycles, both stored addresses (result + DONE flag)
+    matched between the two cores.
+- **[FINDING]** `quadra_mem.sv`'s current behavioral model is functionally
+  an 8-ported memory (4 independent-address reads + 4 independent-address
+  writes per cycle, confirmed by reading the store-commit loop and
+  `load_word_fwd`/`resolve_byte` directly) -- not something any standard
+  SRAM compiler offers as catalog IP (single-port or dual-port is the
+  realistic option space). Three candidate fixes identified: (1) restrict
+  the packer to <=1 memory-class instruction per bundle, matching a plain
+  single-port SRAM; (2) a flip-flop-based register-file memory (no port
+  restriction, but ~524,288 bits of raw storage -- likely far too much
+  area at this node, unconfirmed without a real cell area); (3) a DMA/
+  arbiter running the SRAM at 2-4x the core's clock to time-multiplex a
+  single port -- gated on real Fmax numbers for both the SRAM (pending
+  audit) and the core itself (not yet measured either), plus real clock-
+  generation/DMA design work. None of this changes the WAR finding above
+  -- it holds regardless of which fix the real memory ends up using.
+  - Measured option 1's real throughput cost: see
+    `reports/option1_single_port_sram_study.html`. No RTL change needed
+    (option 1 is a strict subset of what the adapter already executes) --
+    monkeypatched `hazards.has_bundle_conflict` for the study only to
+    additionally forbid any same-bundle load+store pair regardless of
+    address. A first pass compared static bundle counts only (packer,
+    no RTL run): **+54.6% more bundles summed across the suite** (1,327
+    -> 2,052). That number turned out to significantly overstate the
+    real cost -- redid it properly, running **all 36 programs (18
+    kernels x 2 variants) on the real adapter RTL**, measuring actual
+    cycles-to-DONE: **+4.6% total cycles** (224,055 -> 234,418), not
+    +54.6%. Reason for the gap: bundle count is static (weights every
+    kernel's code equally regardless of how many times it actually
+    runs); cycle count is dynamic. The kernels that dominate this
+    suite's real runtime (crc32, rv_qsort, rv_rsort, md5sum,
+    rv_multiply -- 97% of all cycles) are tight, heavily-iterated loops
+    barely touched by the restriction (+0.0% to +10.7%); only a few
+    small, straight-line, memory-dense micro-kernels see large
+    percentage hits (memcpy +164.3%, vector_add +128.6%), but those are
+    tens of absolute cycles out of a 224,055-cycle total. All 36 runs
+    also matched their kernel's expected memory values -- option 1's
+    packing is correct everywhere, not just fast or slow.
+  - This materially changes option 1's standing: a +4.6% real cost is
+    considerably more attractive than +54.6% alone suggested. Not yet
+    decided: whether to commit to option 1, or still pursue option 2/3
+    once their own open questions (real FF area; real SRAM and core
+    Fmax) are answered.
+- **[CHANGE]** Instruction memory is real RTL now, same day the
+  if_addr/if_data external-port stopgap (above) was added -- `rtl/
+  quadra_imem.sv` is a new, synthesizable, single-port instruction
+  memory (fetch only ever issues one request per cycle, so unlike data
+  memory it needs no multi-port cell or packer restriction at all). It's
+  wired internally in both `rtl/quadra_top.sv` and `verif/adapter/
+  quadra_top_adapter.sv`, the same shape `quadra_mem.sv`/`u_mem` already
+  has -- `if_addr`/`if_data` are purely internal wires again, and both
+  modules' external port lists are back down to `clk`/`rst_n` (plus the
+  adapter's own debug ports). This supersedes the external-if_addr/
+  if_data stopgap from earlier today rather than sitting alongside it.
+  - Loading a program is a testbench/boot-time concern, not something
+    the datapath ever writes to (no ISA instruction stores to instruction
+    memory) -- `verif/cocotb/harness.py`'s `load_program()`/`set_imem()`
+    now poke `u_imem.mem[]` directly via the same hierarchical XMR
+    technique already used for `u_mem.mem[]`, and `_imem_driver()` (the
+    old Python BFM) is skipped entirely whenever a real `u_imem` instance
+    exists. `reset()` also clears `u_imem.mem[]` to the all-NOP bundle on
+    every test, same reasoning as the existing `u_mem.mem[]` clear
+    (persists across `@cocotb.test()` functions sharing one sim binary).
+  - Verified with zero functional change intended or found: the full
+    regression suite (`run_regression.sh`, 11 modules, 50/50 tests) and
+    the 18-kernel benchmark suite (`run_benchmarks.sh`) both pass, and
+    every one of the 18 kernels' cycle counts came back **byte-identical**
+    to the pre-change numbers (224,055 total, same per-kernel values) --
+    exactly what a pure plumbing change (same timing, different storage)
+    should produce.
+- **[DECISION]** The memory-implementation question (option 1 vs. 2 vs.
+  3 above) is now settled, directed by the supervisor (Amnon, email,
+  2026-12-21): implement all memories as flip-flop arrays. The lab's
+  SRAM compiler requires sampling registers before/after the macro and
+  was judged too complex to use correctly; area is explicitly a
+  non-concern since this design is never going to be fabricated.
+  - No RTL change needed: neither `quadra_mem.sv` nor `quadra_imem.sv`
+    ever instantiated an SRAM macro -- both are already plain behavioral
+    arrays (`logic [7:0] mem [MEM_BYTES]`, `logic [127:0] mem [NBUNDLE]`
+    respectively), synthesizing to flip-flops, exactly what's now being
+    asked for. This also fully resolves the port-count problem that
+    motivated the option-1/2/3 study in the first place: a flip-flop
+    array has no SRAM-style port-count limit, so data memory's existing
+    4-read/4-write-port design needs no restriction at all.
+  - Consequence: option 1 (the single-port-SRAM packer restriction) is
+    **not** being pursued -- `reports/option1_single_port_sram_study.html`
+    stays as a record of the throughput cost that restriction would have
+    had, now moot. Options 2/3's own open questions (real FF area, real
+    SRAM/core Fmax) are also moot for the same reason -- there's no SRAM
+    macro and no fabrication, so neither was ever a real constraint here.
+- **[CHANGE]** The same-bundle memory-ordering restriction `has_bundle_
+  conflict()` still carried (a STORE could not join a bundle that already
+  had an earlier-slot LOAD to a possibly-aliasing address, the WAR
+  direction) is now fully removed -- `packer/packer/hazards.py`'s
+  `has_bundle_conflict()` checks register conflicts only. All 16 possible
+  same-bundle Load/Store slot patterns were enumerated (`MEM_BUNDLE_
+  CASES.md`) and verified, under 4 degrees of address aliasing each (all
+  4 slots same address, 3-of-4, 2-of-4, none), through the real MEM/WB
+  pipeline register on the full pipeline -- 64 cases total, all passing
+  (`verif/cocotb/test_mem_bundle_matrix.py`, `run_mem_bundle_matrix.sh`).
+  Report: `reports/mem_war_relaxation_study.html`.
+  - Governing rule, confirmed by every case: a load forwards from its
+    nearest preceding (lower-slot-index) same-address store if one exists
+    in the bundle; otherwise it reads memory unaffected by any later-slot
+    store, no matter how many exist; the value committed to memory at a
+    given address is from the highest-slot-index store targeting it, if
+    any. This is the mechanical reason the relaxation is safe: it's not a
+    new behavior, it's the behavior the real hardware (quadra_mem.sv's
+    forwarding network + the pipeline register's same-posedge,
+    pre-edge-signal capture) already had.
+  - Updated to match: `packer/tests/test_hazards.py`'s
+    `TestBundleConflictMemoryOrdering` class, `packer/tests/
+    test_properties.py`'s `test_memory_ordering_never_blocks` (replacing
+    the two tests that encoded the old restriction), and `packer/tests/
+    test_packer_edge_cases.py`'s renamed `test_load_before_aliasing_
+    store_now_co_bundles`.
+  - Verified no regression: full packer unit/property suite (69/69), the
+    new 64-case matrix (64/64), full cocotb regression (11 modules,
+    50/50 tests), and the 18-kernel benchmark suite (18/18) all pass. The
+    benchmark suite's per-kernel cycle/bundle counts came back unchanged
+    on every single kernel -- none of the 18 happened to be blocked by
+    the old restriction in the first place, so this relaxation is a
+    general scheduling-freedom win validated by the matrix, not a
+    measured speedup on this particular suite.
+  - This closes the "not yet decided" memory-ordering relaxation item
+    this log has carried since 2026-12-20.

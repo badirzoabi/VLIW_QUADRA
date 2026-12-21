@@ -16,21 +16,30 @@ are synchronous (always_ff @(posedge clk)) and only become visible to a
 load on a LATER cycle; loads are combinational within their own cycle.
 
 Same-cycle store+load to the *same* (or overlapping) address, i.e. within
-one bundle, is partly -- not entirely -- resolved in hardware now (LOG.md
-2026-12-18): quadra_mem.sv has a byte-range-aware store-to-load forwarding
-network, so this file also directly exercises that network -- a load
-forwards from the nearest *older* same-bundle store that overlaps its
-address (program order = slot index, Section 1), including partial
-sub-word overlap; two same-bundle stores to overlapping bytes resolve WAW
-via the highest slot index, already free (NBA last-write-wins). What is
-NOT hardware-resolved: a load at a *lower* slot index than a colliding
-store does not see the pre-bundle value -- mem[] is write-first/write-
-through (synchronous write, combinational read of the same storage), so
-every reader sees this cycle's stores regardless of slot order. The packer
-still has to prevent exactly that one ordering (a load scheduled before a
-possibly-aliasing store); see the directional has_bundle_conflict check in
-packer/packer/hazards.py -- it no longer blocks any other same-bundle
-memory pairing.
+one bundle, is resolved in hardware now (updated 2026-12-20, LOG.md):
+quadra_mem.sv has a byte-range-aware store-to-load forwarding network, so
+this file also directly exercises that network -- a load forwards from
+the nearest *older* same-bundle store that overlaps its address (program
+order = slot index, Section 1), including partial sub-word overlap; two
+same-bundle stores to overlapping bytes resolve WAW via the highest slot
+index, already free (NBA last-write-wins).
+
+The remaining direction -- a load at a *lower* slot index than a
+colliding store -- is NOT forwarded (resolve_byte only scans *older*
+slots), and this module's own `slot_w` output WIRE does show the same-
+cycle store's new data if probed directly with no downstream register
+(test_load_then_store_same_bundle_is_write_through_not_stale below is a
+real, correct characterization of that wire). But that is a same-cycle
+comb-settle artifact, not what the real pipeline latches: verified
+through the actual MEM/WB pipeline register in
+verif/cocotb/test_mem.py's test_same_bundle_war_* tests (exact-address,
+partial-byte-overlap, and WAR-combined-with-WAW cases, all passing), the
+value an earlier-slot load actually gets committed to the register file
+is the PRE-bundle value -- correct, not a hazard. The packer
+(has_bundle_conflict in packer/packer/hazards.py) still forbids scheduling
+this ordering as of this writing; whether to relax that restriction (the
+same shape as the 2026-12-19 register WAR/WAW relaxation) is a separate,
+not-yet-made decision -- see LOG.md, 2026-12-20.
 """
 
 import cocotb
@@ -218,16 +227,30 @@ async def test_store_then_load_same_bundle_forwards(dut):
 
 @cocotb.test()
 async def test_load_then_store_same_bundle_is_write_through_not_stale(dut):
-    """LW in slot0, SW in slot1, SAME cycle, same address -- this ordering
-    is NOT hardware-correct and the packer must never schedule it (see
-    quadra_mem.sv's header and packer/packer/hazards.py's directional
-    has_bundle_conflict check). This test pins down *why*: mem[] is a
-    plain write-first/write-through array (synchronous write,
-    combinational read of the same storage), so the load actually
-    observes the SAME cycle's later-slot store's new data, not the
+    """LW in slot0, SW in slot1, SAME cycle, same address, probed on
+    quadra_mem's own slot_w OUTPUT WIRE with no downstream register
+    (this is a unit-level, no-IF/ID/EX/WB adapter). At THIS probe point,
+    the wire does show the same-cycle store's new data, not the
     pre-bundle value a naive "older slot = sees old data" assumption
-    would expect. This is intentionally documented, regression-pinning
-    behavior -- not a guarantee anything may rely on."""
+    would expect -- mem[] is a plain write-first/write-through array
+    (synchronous write, combinational read of the same storage), and
+    this wire settles to reflect the store's NBA write in a later
+    delta-cycle, after cocotb's ReadOnly() sample.
+
+    IMPORTANT (2026-12-20, LOG.md): this is NOT what the real pipeline
+    ends up latching. The real MEM/WB pipeline register's own always_ff
+    computes its next value from this SAME posedge's PRE-edge signals,
+    before mem[]'s NBA write applies -- so it never observes the later-
+    settled value this wire-level test is probing. Driven through the
+    real register instead (verif/cocotb/test_mem.py's
+    test_same_bundle_war_* tests), the load's value as actually
+    committed to the register file is the PRE-bundle value, which is
+    correct. This test is still true and still worth keeping -- it pins
+    down the real, narrow fact that quadra_mem.sv's bare output wire is
+    write-through -- but do not generalize it to "the hardware is wrong
+    if a load precedes a colliding store." The packer still forbids
+    scheduling that ordering as of this writing; see hazards.py's
+    docstring for whether/why that may still change."""
     await _setup(dut)
     addr = 0x610
     _drive_slot(dut, 0, is_store=1, result=addr, store_data=0x11111111, funct3=FUNCT3_SW)
