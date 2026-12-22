@@ -1538,3 +1538,32 @@ both gets a short entry here plus the full writeup there.
   `run_quadra.sh` workflow for packing a plain `.S` file, loading it into
   the real IMEM, and running it against the real RTL (with or without
   the baseline-core diff).
+
+## 2026-12-22
+
+- **[CHANGE]** Repo cleanup: surveyed every tracked file (excluding the
+  `baseline/` submodule) for real in-repo references -- grepped for each
+  file's name across every script, doc and report, not just assumed from
+  its location -- to separate genuinely unused files from ones a narrow
+  first grep made look unused but turned out to be imported/run
+  somewhere (`disasm.py`, `bundle.py`, `run_baseline_words.py`, the
+  `rvtests/*/out/*.s` checked-in generated assembly, `quadra_stub.sv`:
+  all confirmed in active use on a deeper check). Ten files confirmed to
+  have zero real references anywhere in the repo moved out of git
+  tracking into a new, gitignored `local/` directory (kept on disk,
+  dropped from the repo): `tirgul7OOO.pdf` (an unrelated course tutorial
+  deck), `QUADRA_Requirements.pdf` and `QUADRA_Static_Requirements.
+  docx`/`.pdf` and `PrjReqTemplate.doc` (superseded/duplicate requirement
+  docs, distinct from the still-tracked, untouched `QUADRA_Project_
+  Requirements.docx`/`.pdf`), `dump_all_ideas.html` (a one-off exported
+  conversation-log dump), `reports/code_guide.pdf` and `reports/
+  architecture_diagram_preview.png` (PDF/PNG exports of HTML reports that
+  nothing links to), `verif/sva/quadra_sva.sv` (an SVA assertion module
+  whose own header says "add this file to VERILOG_SOURCES to use" --
+  confirmed never actually in any run script's VERILOG_SOURCES), and
+  `QUADRA_ULTRA_HANDOFF.md` (a handoff pointer to the sibling Ultra repo,
+  not referenced from this repo's own docs). `spec/*.pdf` (the 8
+  original per-section course-issued chapters) were also unreferenced by
+  path from any other file, but kept and are being rewritten in place
+  (see below) rather than removed, since they're the authoritative
+  source material `SPEC.md` was synthesized from.
