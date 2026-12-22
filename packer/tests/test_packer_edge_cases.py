@@ -123,15 +123,37 @@ def test_branch_never_joins_a_bundle_with_other_instructions():
     assert all(s.is_nop for s in bundles[1].slots[1:])
 
 
-def test_jal_and_jalr_also_forced_alone():
+def test_jal_and_jalr_may_now_join_a_preceding_independent_bundle():
+    # SPEC.md Section 1, relaxed 2026-12-22: JAL has no RAW conflict against
+    # the ADD ahead of it (same rd is a same-bundle WAW, already relaxed --
+    # LOG.md's register WAR/WAW relaxation -- last writer in slot order wins,
+    # same as JAL executing "after" the ADD in program order), so it joins
+    # instead of starting its own bundle. Nothing may follow it, though:
+    # the target ADD starts a fresh bundle.
     bundles, _ = pack_asm("""
         ADD x1, x2, x3
         JAL x1, target
         target:
         ADD x4, x5, x6
     """)
-    assert bundles[1].slots[0].mnemonic == "JAL"
-    assert all(s.is_nop for s in bundles[1].slots[1:])
+    assert mnems(bundles[0]) == ["ADD", "JAL", "NOP", "NOP"]
+    assert bundles[1].slots[0].mnemonic == "ADD"
+
+
+def test_branch_may_join_a_preceding_independent_bundle_but_nothing_follows():
+    bundles, _ = pack_asm("""
+        loop:
+        ADD x1, x2, x3
+        ADD x4, x5, x6
+        BEQ x7, x8, loop
+        ADD x9, x10, x11
+    """)
+    # ADD/ADD/BEQ are all mutually independent -> BEQ joins as the 3rd slot;
+    # the trailing ADD cannot follow it in the same bundle regardless of
+    # resources, so it starts a fresh bundle.
+    assert mnems(bundles[0]) == ["ADD", "ADD", "BEQ", "NOP"]
+    assert bundles[0].branch_slot == 2
+    assert bundles[1].slots[0].mnemonic == "ADD"
 
 
 def test_mul_is_alu_class_and_packs_with_other_alu_ops():

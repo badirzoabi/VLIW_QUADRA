@@ -9,8 +9,14 @@
 //   (freshest first): MEM->EX (1-cycle-old EX/MEM latch) > WB->EX
 //   (2-cycle-old MEM/WB latch) > RF (the value ID already read, itself
 //   already WB->D-bypassed in ID -- Section 3).
-// - Lone branch/jump bundle (slot0 only): ALU1/ALU2/ALU3's operand muxes
-//   are overridden per the Section 4 table; ALU0 stays idle.
+// - A branch/jump may now share a bundle with independent instructions
+//   ahead of it (Section 1 relaxation, 2026-12-22, LOG.md): its own
+//   slot's ALU computes its TARGET address, same as every other opcode
+//   computes its own result on its own ALU -- no slot is ever stolen
+//   from a neighbor. One dedicated (non-ALU) adder, branch_pc16, covers
+//   the one remaining value a branch/jump needs at the same time as its
+//   target (a conditional branch's fall-through-recovery address, or
+//   JAL/JALR's return address).
 // - Branch resolution and the Section 8 predict/baseline flush logic.
 // =============================================================================
 
@@ -80,7 +86,14 @@ module quadra_ex (
   end
 
   // ------------------------------------------------------------------
-  // Default (non-branch-alone) per-slot ALU operand selection, by opcode.
+  // Per-slot ALU operand selection, by opcode. A branch/jump slot
+  // computes its own TARGET address here (Section 4) -- PC+imm for a
+  // conditional branch or JAL, rs1+imm for JALR -- using its own ALU,
+  // the same way every other opcode uses its own ALU for its own result.
+  // This is what frees ALU1-3 from ever being stolen by a neighboring
+  // branch/jump (Section 1 relaxation, 2026-12-22, LOG.md): every slot's
+  // ALU is always doing that slot's own real work, regardless of what
+  // else is in the bundle.
   // ------------------------------------------------------------------
   logic [XLEN-1:0] defA [NSLOT];
   logic [XLEN-1:0] defB [NSLOT];
@@ -89,98 +102,64 @@ module quadra_ex (
   always_comb begin
     for (int s = 0; s < NSLOT; s++) begin
       unique case (slot_d[s].opcode)
-        OPC_OP:    begin defA[s] = rs1f[s];       defB[s] = rs2f[s];       end
-        OPC_OPIMM: begin defA[s] = rs1f[s];       defB[s] = slot_d[s].imm; end
-        OPC_LUI:   begin defA[s] = 32'b0;         defB[s] = slot_d[s].imm; end
-        OPC_AUIPC: begin defA[s] = slot_d[s].pc;  defB[s] = slot_d[s].imm; end
-        OPC_LOAD:  begin defA[s] = rs1f[s];       defB[s] = slot_d[s].imm; end
-        OPC_STORE: begin defA[s] = rs1f[s];       defB[s] = slot_d[s].imm; end
-        default:   begin defA[s] = rs1f[s];       defB[s] = rs2f[s];       end // branch/jal/jalr @slot0: overridden elsewhere, value unused
+        OPC_OP:     begin defA[s] = rs1f[s];      defB[s] = rs2f[s];       end
+        OPC_OPIMM:  begin defA[s] = rs1f[s];      defB[s] = slot_d[s].imm; end
+        OPC_LUI:    begin defA[s] = 32'b0;        defB[s] = slot_d[s].imm; end
+        OPC_AUIPC:  begin defA[s] = slot_d[s].pc; defB[s] = slot_d[s].imm; end
+        OPC_LOAD:   begin defA[s] = rs1f[s];      defB[s] = slot_d[s].imm; end
+        OPC_STORE:  begin defA[s] = rs1f[s];      defB[s] = slot_d[s].imm; end
+        OPC_BRANCH: begin defA[s] = slot_d[s].pc; defB[s] = slot_d[s].imm; end // target = PC + imm
+        OPC_JAL:    begin defA[s] = slot_d[s].pc; defB[s] = slot_d[s].imm; end // target = PC + imm
+        OPC_JALR:   begin defA[s] = rs1f[s];      defB[s] = slot_d[s].imm; end // target = rs1 + imm
+        default:    begin defA[s] = rs1f[s];      defB[s] = rs2f[s];       end
       endcase
-      defOp[s] = slot_d[s].alu_op;
-    end
-  end
-
-  // ------------------------------------------------------------------
-  // Lone branch/jump bundle (Section 1/4): override ALU1/ALU2/ALU3
-  // operand muxes. ALU0 is left at its default (its result is simply
-  // never consumed when branch_alone, matching "ALU0 stays genuinely
-  // idle").
-  // ------------------------------------------------------------------
-  logic branch_alone;
-  assign branch_alone = bundle_ctrl.branch_alone;
-
-  logic [XLEN-1:0] finA [NSLOT];
-  logic [XLEN-1:0] finB [NSLOT];
-  alu_op_e         finOp[NSLOT];
-
-  always_comb begin
-    for (int s = 0; s < NSLOT; s++) begin
-      finA[s] = defA[s];
-      finB[s] = defB[s];
-      finOp[s] = defOp[s];
-    end
-
-    if (branch_alone) begin
-      if (bundle_ctrl.is_cond_branch) begin
-        // ALU1: idle. branch_taken is resolved below (eq/lt_s/lt_u,
-        // Section "Branch resolution") by dedicated combinational
-        // comparators operating directly on (rs1f[0], rs2f[0]) -- not by
-        // this ALU. (BUG-005: an earlier SPEC.md draft described this
-        // slot as computing a subtract whose result feeds branch_status
-        // decode; the as-built RTL uses the simpler direct-comparator
-        // form instead, so this ALU is never actually consumed here --
-        // same "genuinely idle" treatment as ALU0/ALU2/ALU3 elsewhere in
-        // a branch-alone bundle where a slot has nothing to do. See
-        // BUGS.md and SPEC.md Section 4.)
-        finA[1] = 32'b0; finB[1] = 32'b0; finOp[1] = ALU_ADD;
-        // ALU2: fall-through-recovery address PC+16 (Section 8; computed
-        // unconditionally here for any conditional branch -- it is only
-        // architecturally *consumed* for the backward/predicted case, but
-        // computing it is harmless for a forward branch since it is simply
-        // not selected onto the redirect mux in that case).
-        finA[2] = slot_d[0].pc; finB[2] = BUNDLE_BYTES; finOp[2] = ALU_ADD;
-        // ALU3: branch target PC + immediate.
-        finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
-      end else if (bundle_ctrl.is_jal) begin
-        // ALU1: return address PC+16 -> W1 (BUG-001: a call is always a
-        // lone-branch bundle, so PC+4 would land on this same bundle's
-        // own NOP-padded slot 1, not the next real instruction -- see
-        // BUGS.md and SPEC.md section 4).
-        finA[1] = slot_d[0].pc; finB[1] = BUNDLE_BYTES; finOp[1] = ALU_ADD;
-        // ALU2: idle (JAL is unconditionally taken, no recovery path needed).
-        finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
-        // ALU3: jump target PC + immediate.
-        finA[3] = slot_d[0].pc; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
-      end else if (bundle_ctrl.is_jalr) begin
-        // ALU1: return address PC+16 -> W1 (BUG-001, same reason as JAL).
-        finA[1] = slot_d[0].pc; finB[1] = BUNDLE_BYTES; finOp[1] = ALU_ADD;
-        // ALU2: idle.
-        finA[2] = 32'b0; finB[2] = 32'b0; finOp[2] = ALU_ADD;
-        // ALU3: jump target rs1 + immediate.
-        finA[3] = rs1f[0]; finB[3] = slot_d[0].imm; finOp[3] = ALU_ADD;
-      end
+      defOp[s] = slot_d[s].alu_op; // ALU_ADD for every case above except OPC_OP/OPIMM
     end
   end
 
   logic [XLEN-1:0] alu_result [NSLOT];
   always_comb begin
     for (int s = 0; s < NSLOT; s++) begin
-      alu_result[s] = alu_exec(finOp[s], finA[s], finB[s]);
+      alu_result[s] = alu_exec(defOp[s], defA[s], defB[s]);
     end
   end
+
+  // The one piece of dedicated (non-ALU) adder hardware this scheme
+  // still needs: a branch/jump's own slot's ALU is busy computing its
+  // TARGET address (above), so a second value -- bundle_pc+16, i.e. the
+  // start of the NEXT bundle -- is computed here instead. It serves two
+  // different consumers below: a conditional branch's fall-through-
+  // recovery address (mispredict-false correction, Section 8), and
+  // JAL/JALR's return-address write (Section 4) -- the exact same
+  // "next bundle" address either way.
+  //
+  // IMPORTANT: this must be the BUNDLE's base PC (slot_d[0].pc) plus 16,
+  // NOT the branch/jump's own slot_d[bs].pc plus 16 -- since nothing may
+  // follow a branch/jump in its own bundle (Section 1 invariant), the
+  // real next-instruction/fall-through address is always the next
+  // bundle's slot 0, regardless of which slot bs the branch/jump itself
+  // sits in. Using slot_d[bs].pc here (bug, 2026-12-22: found via
+  // rv_towers/md5sum mismatches once JAL started sharing bundles with
+  // preceding instructions) overshoots by 4*bs bytes whenever bs > 0.
+  logic branch_present;
+  logic [1:0] bs; // branch_slot
+  assign branch_present = bundle_ctrl.branch_present;
+  assign bs             = bundle_ctrl.branch_slot;
+
+  logic [XLEN-1:0] branch_pc16;
+  assign branch_pc16 = slot_d[0].pc + BUNDLE_BYTES;
 
   // ------------------------------------------------------------------
   // Branch resolution (Section 8 / baseline mechanism).
   // ------------------------------------------------------------------
   logic eq, lt_s, lt_u, cond_taken, branch_taken;
 
-  assign eq   = (rs1f[0] == rs2f[0]);
-  assign lt_s = ($signed(rs1f[0]) < $signed(rs2f[0]));
-  assign lt_u = (rs1f[0] < rs2f[0]);
+  assign eq   = (rs1f[bs] == rs2f[bs]);
+  assign lt_s = ($signed(rs1f[bs]) < $signed(rs2f[bs]));
+  assign lt_u = (rs1f[bs] < rs2f[bs]);
 
   always_comb begin
-    unique case (slot_d[0].funct3)
+    unique case (slot_d[bs].funct3)
       3'b000: cond_taken = eq;     // BEQ
       3'b001: cond_taken = !eq;    // BNE
       3'b100: cond_taken = lt_s;   // BLT
@@ -199,9 +178,10 @@ module quadra_ex (
   //   predicted & confirmed taken  -> nothing further (net squash stayed at 1)
   //   predicted & resolves !taken  -> mispredict: squash 1 more bundle (IF/ID
   //                                    only -- ID/EX already carries the NOP
-  //                                    forced in ID), redirect to ALU2 (PC+16)
+  //                                    forced in ID), redirect to branch_pc16
   //   not predicted & taken        -> baseline: squash 2 bundles (IF/ID *and*
-  //                                    ID/EX), redirect to ALU3 (target)
+  //                                    ID/EX), redirect to the branch slot's
+  //                                    own ALU result (its target address)
   //
   // NOTE (flagged spec gap): Section 8's mispredict bullet literally says
   // the redirected/squashed bundle "latches into EX for cycle N+2", but a
@@ -214,8 +194,14 @@ module quadra_ex (
   // mispredict-triggered squash because it already carries the NOP forced
   // back in ID (Section 8, bullet 1).
   logic predicted_mispredict, baseline_redirect;
-  assign predicted_mispredict = branch_alone && bundle_ctrl.was_predicted  && !branch_taken;
-  assign baseline_redirect    = branch_alone && !bundle_ctrl.was_predicted &&  branch_taken;
+  assign predicted_mispredict = branch_present && bundle_ctrl.was_predicted  && !branch_taken;
+  assign baseline_redirect    = branch_present && !bundle_ctrl.was_predicted &&  branch_taken;
+
+  // Target address: the branch/jump slot's own ALU result (Section 4 --
+  // every slot computes its own result; for a branch/jump slot that's
+  // its target address, per the defA/defB cases above).
+  logic [XLEN-1:0] branch_target;
+  assign branch_target = alu_result[bs];
 
   // RAS target mismatch (Section 8 RAS extension, quadra_ras.sv): the one
   // misprediction mode predicted_mispredict/baseline_redirect above can't
@@ -224,37 +210,40 @@ module quadra_ex (
   // "taken" by construction (same as any JALR) but its early-redirect
   // target (the RAS peek, carried via bundle_ctrl.ras_predicted_target)
   // can legitimately differ from the real, fully-forwarded target
-  // (alu_result[3] -- rs1+imm, same ALU3 computation JALR's baseline
-  // already uses) if the stack was wrong. Needs its own compare. Only
-  // squashes ifid (1 bundle, same as predicted_mispredict) -- nothing
-  // wrong-path has reached idex yet in the "was predicted" case either.
+  // (branch_target -- rs1+imm, same computation JALR's baseline already
+  // uses) if the stack was wrong. Needs its own compare. Only squashes
+  // ifid (1 bundle, same as predicted_mispredict) -- nothing wrong-path
+  // has reached idex yet in the "was predicted" case either.
   logic ras_target_mismatch;
-  assign ras_target_mismatch = branch_alone && bundle_ctrl.ras_redirected
-                             && (bundle_ctrl.ras_predicted_target != alu_result[3]);
+  assign ras_target_mismatch = branch_present && bundle_ctrl.ras_redirected
+                             && (bundle_ctrl.ras_predicted_target != branch_target);
 
   assign ex_squash_ifid     = predicted_mispredict || baseline_redirect || ras_target_mismatch;
   assign ex_squash_idex     = baseline_redirect;
   assign ex_redirect_valid  = predicted_mispredict || baseline_redirect || ras_target_mismatch;
-  assign ex_redirect_target = predicted_mispredict ? alu_result[2]   // ALU2: PC_branch+16
-                                                    : alu_result[3];  // ALU3: branch/jump target
-                                                                      // (also correct for
-                                                                      // ras_target_mismatch/
-                                                                      // baseline_redirect)
+  assign ex_redirect_target = predicted_mispredict ? branch_pc16    // PC_branch+16 (recovery)
+                                                    : branch_target; // branch/jump target
+                                                                     // (also correct for
+                                                                     // ras_target_mismatch/
+                                                                     // baseline_redirect)
 
   // RAS push/pop commit (EX stage -- see quadra_ras.sv header for why
   // this, not ID, is the squash-safe commit point). Pushed value must
-  // match the REAL architectural return address written to ra (ALU1,
-  // above): PC+BUNDLE_BYTES, not PC+4 -- same BUG-001 reason (a call is
-  // always a lone-branch bundle, so the next real instruction starts at
-  // the next bundle, not this bundle's own NOP-padded slot 1).
-  assign ras_push_valid = branch_alone && bundle_ctrl.is_call;
-  assign ras_push_addr  = slot_d[0].pc + BUNDLE_BYTES;
-  assign ras_pop_valid  = branch_alone && bundle_ctrl.ras_redirected;
+  // match the REAL architectural return address written to ra (below):
+  // PC_branch+BUNDLE_BYTES, not PC_branch+4 (BUG-001: the next real
+  // instruction starts at the next bundle, not a slot within this one).
+  assign ras_push_valid = branch_present && bundle_ctrl.is_call;
+  assign ras_push_addr  = branch_pc16;
+  assign ras_pop_valid  = branch_present && bundle_ctrl.ras_redirected;
 
   // ------------------------------------------------------------------
-  // Per-slot EX/MEM latch inputs, with the branch_alone cross-slot
-  // write-port overrides of the Section 4 table (only JAL/JALR's return
-  // address, via W1, ever writes in a lone-branch bundle).
+  // Per-slot EX/MEM latch inputs (Section 4/5). Every slot's own decode
+  // already carries its own correct reg_write/is_load/is_store (Section
+  // 1 relaxation, 2026-12-22: no more cross-slot W-port override -- a
+  // branch/jump slot writes through its OWN port now, same as any other
+  // slot). The one remaining per-slot override: JAL/JALR's result is its
+  // return address (branch_pc16), not what its ALU computed (which is
+  // its target address, consumed above instead, never through a W port).
   // ------------------------------------------------------------------
   always_comb begin
     for (int s = 0; s < NSLOT; s++) begin
@@ -262,52 +251,11 @@ module quadra_ex (
       slot_e[s].rd_addr      = slot_d[s].rd_addr;
       slot_e[s].reg_write    = slot_d[s].reg_write;
       slot_e[s].alu_class_fwd= slot_d[s].reg_write && !slot_d[s].is_load;
-      slot_e[s].result       = alu_result[s];
+      slot_e[s].result       = (slot_d[s].is_jal || slot_d[s].is_jalr) ? branch_pc16 : alu_result[s];
       slot_e[s].is_load      = slot_d[s].is_load;
       slot_e[s].is_store     = slot_d[s].is_store;
       slot_e[s].store_data   = rs2f[s];
       slot_e[s].funct3       = slot_d[s].funct3;
-    end
-
-    if (branch_alone) begin
-      // ALU0 (slot0 itself): genuinely idle -- never writes, never touches memory.
-      slot_e[0].reg_write     = 1'b0;
-      slot_e[0].alu_class_fwd = 1'b0;
-      slot_e[0].is_load       = 1'b0;
-      slot_e[0].is_store      = 1'b0;
-
-      // ALU2/ALU3: never write a register or touch memory in this mode.
-      slot_e[2].reg_write     = 1'b0;
-      slot_e[2].alu_class_fwd = 1'b0;
-      slot_e[2].is_load       = 1'b0;
-      slot_e[2].is_store      = 1'b0;
-
-      slot_e[3].reg_write     = 1'b0;
-      slot_e[3].alu_class_fwd = 1'b0;
-      slot_e[3].is_load       = 1'b0;
-      slot_e[3].is_store      = 1'b0;
-
-      if (bundle_ctrl.is_jal || bundle_ctrl.is_jalr) begin
-        // ALU1 result (PC+4) commits via W1 (Section 4 table), using the
-        // branch/jump instruction's own rd (decoded at slot0).
-        // ASSUMPTION (flagged): JAL/JALR's return-address write is treated
-        // as a 1-cycle-latency (ALU-class) producer for MEM->EX forwarding
-        // purposes, matching ALU/MUL/BRANCH -- Section 4's latency table
-        // names "ALU/MUL/BRANCH" explicitly but does not separately list
-        // JAL/JALR, which this spec treats identically to a normal ALU op
-        // for every other purpose (Section 4 table, WB port W1).
-        slot_e[1].reg_write     = (slot_d[0].rd_addr != 5'd0);
-        slot_e[1].rd_addr       = slot_d[0].rd_addr;
-        slot_e[1].alu_class_fwd = (slot_d[0].rd_addr != 5'd0);
-        slot_e[1].is_load       = 1'b0;
-        slot_e[1].is_store      = 1'b0;
-      end else begin
-        // Conditional branch: writes nothing.
-        slot_e[1].reg_write     = 1'b0;
-        slot_e[1].alu_class_fwd = 1'b0;
-        slot_e[1].is_load       = 1'b0;
-        slot_e[1].is_store      = 1'b0;
-      end
     end
   end
 

@@ -10,10 +10,12 @@
 // - WB -> D bypass (Section 3): for each of the 8 read ports, compare the
 //   requested register number against the 4 WB ports committing this
 //   cycle; on a hit, use the WB data instead of the raw regfile read.
-// - Lone branch/jump bundle detection (Section 1):
-//     bundle_is_branch_alone = is_branch_or_jump_opcode(slot0.opcode)
-// - Backward-branch prediction (Section 8): if the bundle is a lone
-//   conditional-branch bundle and the immediate is negative, assert
+// - Branch-slot detection (Section 1): at most one branch/jump per
+//   bundle (packer-trusted), in whichever slot the packer placed it --
+//   independent instructions may precede it in the same bundle, nothing
+//   may follow it.
+// - Backward-branch prediction (Section 8): if the bundle's branch is a
+//   conditional branch and the immediate is negative, assert
 //   id_predicted_target = PC_branch + immediate, and request the IF/ID
 //   latch squash for the bundle IF fetched this same cycle.
 // - JAL early redirect (adopted extension of SPEC.md's "Noted but not
@@ -227,19 +229,40 @@ module quadra_id (
   end
 
   // ------------------------------------------------------------------
-  // Bundle-type inference (Section 1): lone branch/jump bundle iff
-  // slot0's opcode is a branch/jump opcode. Packer guarantees slots 1-3
-  // are then all NOP (trusted invariant, Section 1 / Section 7.2).
+  // Branch-slot detection (Section 1): at most one branch/jump per
+  // bundle (packer-trusted invariant); branch_present/branch_slot name
+  // it regardless of which slot it's in. Packer guarantees every slot
+  // after it is NOP (trusted invariant, Section 1 / Section 7.2) -- the
+  // slots *before* it may now hold independent real instructions.
   // ------------------------------------------------------------------
-  logic branch_alone;
-  assign branch_alone = is_branch[0] || is_jal[0] || is_jalr[0];
+  logic branch_here [NSLOT];
+  always_comb begin
+    for (int s = 0; s < NSLOT; s++) begin
+      branch_here[s] = is_branch[s] || is_jal[s] || is_jalr[s];
+    end
+  end
+
+  logic       branch_present;
+  logic [1:0] bs;  // branch_slot: which slot holds it (don't-care if !branch_present)
+  always_comb begin
+    branch_present = branch_here[0] || branch_here[1] || branch_here[2] || branch_here[3];
+    bs = 2'd0;
+    for (int s = 0; s < NSLOT; s++) begin
+      if (branch_here[s]) bs = 2'(s);
+    end
+  end
+
+  // This bundle's branch own PC (bundle_pc + 4*bs), used throughout
+  // below instead of the old hardcoded bundle_pc (= slot0's pc).
+  logic [XLEN-1:0] branch_pc;
+  assign branch_pc = bundle_pc + 32'(bs) * 4;
 
   // ------------------------------------------------------------------
   // Section 8: ID-stage predictor adder for backward conditional
   // branches only. JAL/JALR and forward Bxx never predict here.
   // ------------------------------------------------------------------
   logic is_backward_branch;
-  assign is_backward_branch = branch_alone && is_branch[0] && imm[0][31]; // negative imm
+  assign is_backward_branch = branch_present && is_branch[bs] && imm[bs][31]; // negative imm
 
   // JAL early redirect (extension of the "Noted but not adopted" idea in
   // SPEC.md's Open Questions: JAL/JALR could reuse this same adder, since
@@ -257,7 +280,7 @@ module quadra_id (
   // baseline (EX-stage) mechanism, where rs1f[0] is always fully
   // forwarded.
   logic is_jal_redirect;
-  assign is_jal_redirect = branch_alone && is_jal[0];
+  assign is_jal_redirect = branch_present && is_jal[bs];
 
   // RAS redirect (Section 8 extension, quadra_ras.sv): a "ret"-shaped
   // JALR -- rd=x0, rs1=ra(x1), imm=0 -- is a decode-only pattern match,
@@ -268,18 +291,18 @@ module quadra_id (
   // commit only in EX, once this instruction is confirmed non-squashed
   // (see quadra_ras.sv's header for why).
   logic is_ret_shape;
-  assign is_ret_shape = branch_alone && is_jalr[0]
-                      && rd_addr[0] == 5'd0 && rs1_addr[0] == 5'd1 && imm[0] == '0;
+  assign is_ret_shape = branch_present && is_jalr[bs]
+                      && rd_addr[bs] == 5'd0 && rs1_addr[bs] == 5'd1 && imm[bs] == '0;
 
   logic is_call;
-  assign is_call = branch_alone && is_jal[0] && rd_addr[0] == 5'd1;
+  assign is_call = branch_present && is_jal[bs] && rd_addr[bs] == 5'd1;
 
   logic ras_redirected;
   assign ras_redirected = is_ret_shape && ras_peek_valid;
 
   assign id_predict_valid     = is_backward_branch || is_jal_redirect || ras_redirected;
   assign id_predicted_target  = ras_redirected ? ras_peek_target
-                                                : bundle_pc + imm[0]; // PC_branch / PC_jal + immediate (both PC-relative)
+                                                : branch_pc + imm[bs]; // PC_branch / PC_jal + immediate (both PC-relative)
 
   // ------------------------------------------------------------------
   // Pack outputs.
@@ -304,18 +327,22 @@ module quadra_id (
       slot_d[s].is_jal   = is_jal[s];
       slot_d[s].is_jalr  = is_jalr[s];
       slot_d[s].alu_op   = alu_op[s];
-      // reg_write via THIS slot's own WB port: ALU-class (non-branch) or a
-      // load, and rd != x0. In a lone-branch bundle, JAL/JALR's return
-      // address is written via W1 instead (Section 4 table) -- handled as
-      // a cross-slot override in EX, so slot0's own reg_write stays 0 here.
-      slot_d[s].reg_write = (is_alu[s] || is_load[s]) && (rd_addr[s] != 5'd0);
+      // reg_write via THIS slot's own WB port: ALU-class, a load, or
+      // JAL/JALR's own return address (Section 4), and rd != x0 --
+      // always this slot's own port now, no cross-slot W-port override
+      // (generalizing away the old "lone branch bundle writes via W1"
+      // special case, which only existed because the branch was always
+      // forced into slot 0).
+      slot_d[s].reg_write = (is_alu[s] || is_load[s] || is_jal[s] || is_jalr[s])
+                           && (rd_addr[s] != 5'd0);
     end
   end
 
-  assign bundle_ctrl.branch_alone   = branch_alone;
-  assign bundle_ctrl.is_cond_branch = branch_alone && is_branch[0];
-  assign bundle_ctrl.is_jal         = branch_alone && is_jal[0];
-  assign bundle_ctrl.is_jalr        = branch_alone && is_jalr[0];
+  assign bundle_ctrl.branch_present = branch_present;
+  assign bundle_ctrl.branch_slot    = bs;
+  assign bundle_ctrl.is_cond_branch = branch_present && is_branch[bs];
+  assign bundle_ctrl.is_jal         = branch_present && is_jal[bs];
+  assign bundle_ctrl.is_jalr        = branch_present && is_jalr[bs];
   assign bundle_ctrl.was_predicted  = is_backward_branch || is_jal_redirect || ras_redirected;
   assign bundle_ctrl.is_call               = is_call;
   assign bundle_ctrl.ras_redirected        = ras_redirected;

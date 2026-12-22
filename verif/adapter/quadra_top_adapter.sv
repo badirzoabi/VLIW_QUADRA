@@ -45,7 +45,7 @@
 // quadra_if/quadra_id/quadra_wb, or a direct hierarchical reference (XMR)
 // into the unmodified quadra_ex instance for two wires SPEC.md's EX
 // section never asked to be externally visible (branch_taken,
-// alu_result[3]) but that this verification setup needs for observability.
+// branch_target) but that this verification setup needs for observability.
 // =============================================================================
 
 import quadra_pkg::*;
@@ -226,7 +226,7 @@ module quadra_top_adapter (
   // header comment -- not on quadra_ex's own port list, needed only for
   // verification observability.
   assign dbg_branch_taken  = u_ex.branch_taken;
-  assign dbg_branch_target = u_ex.alu_result[3];
+  assign dbg_branch_target = u_ex.branch_target;
 
   // ===================================================================
   // EX/MEM pipeline register (identical to rtl/quadra_top.sv)

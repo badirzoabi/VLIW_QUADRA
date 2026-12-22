@@ -160,15 +160,17 @@ def test_all_bundle_addresses_16_byte_aligned(instrs):
 
 @settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow])
 @given(instrs=straight_line_program(min_size=1, max_size=12))
-def test_no_branch_in_straight_line_means_no_lone_branch_bundles(instrs):
+def test_no_branch_in_straight_line_means_no_branch_bundles(instrs):
     bundles = pack([Instruction(**vars(i)) for i in instrs])
     for b in bundles:
+        assert b.branch_slot is None
         assert not b.is_branch_alone
 
 
 # ---------------------------------------------------------------------------
-# Programs with control flow: branch-alone-in-slot0 + target alignment +
-# immediate recomputation round-trip.
+# Programs with control flow: branch-slot shape (SPEC.md Section 1, relaxed
+# 2026-12-22: a branch/jump may join a bundle as its LAST occupant) + target
+# alignment + immediate recomputation round-trip.
 # ---------------------------------------------------------------------------
 
 @st.composite
@@ -189,24 +191,26 @@ def program_with_one_backward_branch(draw):
 def test_backward_branch_program_invariants(instrs):
     bundles, words = assemble([Instruction(**vars(i)) for i in instrs])
 
-    branch_bundles = [b for b in bundles if b.is_branch_alone]
+    branch_bundles = [b for b in bundles if b.branch_slot is not None]
     assert len(branch_bundles) == 1
     bb = branch_bundles[0]
     bb.validate_shape()
-    assert all(s.is_nop for s in bb.slots[1:])
+    bs = bb.branch_slot
+    assert all(s.is_nop for s in bb.slots[bs + 1:])  # nothing follows the branch
 
     target = [s for b in bundles for s in b.slots if "loop" in s.labels][0]
     assert target.slot_index == 0  # branch target forced to slot 0
 
-    branch_instr = bb.slots[0]
+    branch_instr = bb.slots[bs]
     assert branch_instr.imm == target.final_address - branch_instr.final_address
     assert branch_instr.imm % 2 == 0
 
-    # no non-branch instruction anywhere outside slot 0 is a branch/jump
+    # at most one branch/jump per bundle, and it's always this bundle's branch_slot
     for b in bundles:
-        for idx, s in enumerate(b.slots):
-            if s.is_branch_or_jump:
-                assert idx == 0
+        branch_idxs = [idx for idx, s in enumerate(b.slots) if s.is_branch_or_jump]
+        assert len(branch_idxs) <= 1
+        if branch_idxs:
+            assert branch_idxs[0] == b.branch_slot
 
 
 @settings(max_examples=50, suppress_health_check=[HealthCheck.too_slow])

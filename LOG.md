@@ -1588,3 +1588,101 @@ both gets a short entry here plus the full writeup there.
   (`local/gen_spec_pdfs.py` + `local/spec_content.py`, not tracked --
   kept alongside the other local-only material from the cleanup above in
   case the chapters need a further pass later).
+- **[CHANGE]** Relaxed SPEC.md Section 1/7 invariant 2: a branch/jump no
+  longer has to be the sole occupant of its bundle, only the *last*
+  occupied one. Motivated by a real scheduling gap visible in
+  `tools/quadra_trace_viewer.html`'s own trace output: an `addi`/`add`
+  bundle immediately followed by a lone `jal` bundle, with nothing
+  stopping the `jal` from joining the `addi`/`add` bundle except the old
+  hardware-driven "branch must be alone" rule. Before implementing,
+  quantified the real benefit with a what-if study: reimplemented the
+  relaxed rule in a scratch packer (reusing the real `has_bundle_conflict`/
+  `violates_latency` unmodified), ran it against all 18 benchmark kernels
+  for the *static* bundle-count reduction, then cross-referenced every
+  eliminated bundle's original address against the real per-cycle `if_addr`
+  trace (re-running real RTL/cocotb capture for all 18 kernels, including
+  a one-off capture for the 6 largest) to get the *dynamic* cycle impact --
+  static savings alone would have overstated kernels where the merge sits
+  on a loop body (executed many times) or dead code (e.g. `dot_loop`'s
+  one candidate sits behind an early-exit guard never taken at n=32).
+  Predicted ~8,449 cycles (3.77%) saved across the suite, with `rv_towers`
+  the largest relative win and `crc32` the largest absolute one, and
+  `rv_qsort` becoming the new worst-speedup kernel (previously `median`).
+  **RTL implementation:** `rtl/quadra_pkg.sv`'s `bundle_ctrl_t.branch_alone`
+  became `branch_present` + a new `branch_slot[1:0]`. `rtl/quadra_id.sv`
+  generalized branch-slot detection from a hardcoded slot 0 to a 4-way
+  scan, fixed the ID-stage predicted-target math (previously
+  `bundle_pc + imm[0]`, now `slot_d[branch_slot].pc + imm[branch_slot]`,
+  since the branch's own PC is no longer necessarily the bundle's base),
+  and unified `reg_write` to cover JAL/JALR through their own slot
+  (removing the need for any cross-slot W-port routing at all).
+  `rtl/quadra_ex.sv` deleted both `branch_alone`-conditioned override
+  blocks (the operand-mux override and the write-enable override) --
+  replaced with `OPC_BRANCH`/`OPC_JAL`/`OPC_JALR` cases added to the same
+  per-slot operand mux every other opcode already uses, so a branch/jump
+  slot computes its own target on its own ALU like anything else, plus
+  one new shared (non-ALU) adder, `branch_pc16`, covering the one value
+  that scheme can't also give a branch/jump slot (the fall-through-
+  recovery address, the `JAL`/`JALR` return address, and the RAS push
+  address -- all the same `+16` formula). Updated
+  `verif/adapter/quadra_top_adapter.sv`'s `dbg_branch_target` debug tap
+  (`alu_result[3]` was no longer guaranteed to be the branch target).
+  **Packer implementation:** promoted the what-if scratch logic into
+  `packer/packer/packer.py`'s real `pack()`, and rewrote
+  `packer/packer/bundle.py`'s `is_branch_alone`/`validate_shape()` into a
+  generalized `branch_slot` property + "nothing follows the branch slot"
+  shape check. Updated `packer/tests/test_properties.py` and
+  `test_packer_edge_cases.py` for the new, intentionally relaxed
+  invariant (two tests previously asserted the old slot-0-alone shape by
+  construction).
+- **[ISSUE] (resolved)** The real packer schedule matched the what-if
+  study's predictions bundle-for-bundle across all 18 kernels, and the
+  packer pytest suite (70/70) and full cocotb regression passed
+  immediately -- but `rv_towers` and `md5sum` both failed the 18-kernel
+  benchmark suite's correctness check (wrong final memory contents) once
+  the relaxed rule was live. Bisected by toggling which merge class the
+  packer was allowed to produce (JALR-into-nonempty, then JAL-into-
+  nonempty, then forcing the old lone-branch-only rule) while keeping the
+  new RTL fixed, which isolated the fault to `JAL`-with-rd=ra (call)
+  merges specifically -- both failing kernels merge an argument-setup
+  instruction (e.g. `addi a0, ...`) with the `jal ra, func` right after
+  it; the passing kernels either don't have this pattern or have it only
+  once. Root cause: the new shared `branch_pc16` adder was computing
+  `slot_d[branch_slot].pc + 16` instead of `slot_d[0].pc + 16` (the
+  *bundle's* base address). These coincide whenever `branch_slot == 0`
+  (every lone-branch bundle, and most merges, which is why only these two
+  kernels' specific call sites exposed it), but overshoot by
+  `4 * branch_slot` bytes otherwise -- a `JAL` merged into slot 1 computed
+  its return address 4 bytes into the *next* bundle's slot 1, not that
+  bundle's slot 0, corrupting the return address pushed to the stack and
+  written to `ra`. Fixed in `rtl/quadra_ex.sv` by basing `branch_pc16` on
+  `slot_d[0].pc` instead. Re-ran the full regression and 18-kernel
+  benchmark suite clean after the fix.
+- **[CHANGE]** Measured real RTL impact, full 18-kernel suite, before vs.
+  after (same `test_quadra_benchmarks` harness both sides): total
+  224,055 -> 215,854 cycles (-8,201, -3.66%) -- close to, but not
+  identical to, the pre-implementation what-if prediction (-8,449,
+  -3.77%), the gap being exactly the kind of real-pipeline effect the
+  what-if's static dynamic-bundle-count model couldn't capture.
+  `rv_towers` 8,312 -> 7,428 (-10.6%, largest relative win); `crc32`
+  77,995 -> 72,836 (-5,159, largest absolute win); `median` 110 -> 103;
+  `matmul_loop` 1,641 -> 1,608; `fir_loop` 883 -> 865; `rv_qsort` 36,123 ->
+  35,395; `rv_multiply` 19,620 -> 19,033; `md5sum` 33,384 -> 32,605;
+  `vvadd_loop` 208 -> 207; `rv_rsort` 45,446 -> 45,441; `dot_loop`
+  unchanged (its one merge candidate sits on dead code, per the what-if
+  study above); the 7 fully-unrolled branch-free kernels unchanged.
+  Updated `SPEC.md` (Sections 1, 4, 7, 8) and the `spec/*.pdf` chapters
+  (00, 02, 03, 06, 07 -- just rewritten this same day, now updated again
+  to track this change) to describe the relaxed rule directly. Also
+  updated `reports/benchmark_report.html` (new top note, all 4 charts,
+  the full-results table, and the "why QUADRA isn't a flat 4x" analysis
+  prose) and `tools/quadra_trace_viewer.html` (`KERNELS` summary array
+  re-sorted by the new speedups -- `fir_loop` now outranks `dot_loop`,
+  which it didn't before -- plus a full `TRACE_DATA` regeneration from a
+  fresh `test_trace_capture` run against the new RTL/packer, since the
+  12 traced kernels' bundle contents and addresses shifted). One
+  correction to the what-if study's own prediction, caught only once
+  real numbers were in hand: it predicted `rv_qsort` would overtake
+  `median` as the worst-speedup kernel; the real measurement has `qsort`
+  at 2.27x against `median`'s 2.26x -- close, but `median` is still
+  (barely) worst.

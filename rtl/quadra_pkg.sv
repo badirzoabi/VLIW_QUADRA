@@ -95,19 +95,26 @@ package quadra_pkg;
   } slot_dec_t;
 
   // Bundle-level control, carried alongside the 4 slot_dec_t through
-  // ID/EX (Section 1 lone-branch-bundle detection + Section 8 prediction).
+  // ID/EX (Section 1 branch-slot detection + Section 8 prediction).
+  //
+  // branch_slot generalizes the old "lone branch bundle, always slot 0"
+  // rule: the packer may now schedule independent instructions ahead of
+  // a branch/jump in the same bundle (nothing may follow it -- Section 1
+  // invariant 2, relaxed). At most one branch/jump per bundle still
+  // holds (packer-trusted); branch_slot names which slot it's in.
   typedef struct packed {
-    logic branch_alone;   // bundle_is_branch_alone (Section 1)
-    logic is_cond_branch; // slot0 is Bxx
+    logic        branch_present; // some slot holds a branch/jump this bundle
+    logic [1:0]  branch_slot;    // which slot (meaningful only if branch_present)
+    logic is_cond_branch; // branch_slot is Bxx
     logic is_jal;
     logic is_jalr;
-    logic was_predicted;  // slot0 was decoded in ID as a predicted
+    logic was_predicted;  // branch_slot was decoded in ID as a predicted
                            // backward conditional branch, a JAL, or a
                            // RAS-predicted return (all three get the
                            // ID-stage early redirect, Section 8 + its
                            // adopted JAL/RAS extensions)
-    logic is_call;             // slot0 is `JAL ra, target` -- push on confirm (EX)
-    logic ras_redirected;      // slot0 is a ret-shaped JALR AND the RAS had a
+    logic is_call;             // branch_slot is `JAL ra, target` -- push on confirm (EX)
+    logic ras_redirected;      // branch_slot is a ret-shaped JALR AND the RAS had a
                                 // valid entry, so its peek drove this cycle's
                                 // ID-stage redirect -- pop on confirm (EX)
     logic [XLEN-1:0] ras_predicted_target; // the peeked value used above,

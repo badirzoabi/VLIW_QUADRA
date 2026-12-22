@@ -10,12 +10,20 @@ Algorithm (SPEC.md-faithful greedy list scheduling):
   (SPEC.md "Packer lookahead window size" resolution). Instructions are
   offered to the bundle being built strictly oldest-first:
 
-    - A branch/jump instruction can only ever be the *sole* occupant of
-      a bundle (SPEC.md Section 1/7 invariant 2). If it is the first
-      candidate, it alone fills the bundle (slots 1-3 become NOP). If a
-      bundle already has other instructions in it, a branch/jump
-      candidate cannot join -- scanning stops there (the branch becomes
-      bundle N+1's first candidate).
+    - A branch/jump instruction may join the bundle being built, as its
+      LAST occupant (SPEC.md Section 1/7 invariant 2, relaxed
+      2026-12-22, LOG.md -- rtl/quadra_ex.sv no longer needs to steal
+      ALU1-3 from a neighboring branch, since each slot computes its own
+      result, including a branch/jump slot's own target address). It
+      joins iff: the bundle isn't already full, it isn't itself a branch
+      target (a target must land at slot 0 of its own bundle, so it
+      can't join a non-empty bundle), it has no RAW register conflict
+      against anything already chosen (same has_bundle_conflict check
+      below), and it doesn't violate the cross-bundle latency constraint
+      against its own most recent producers (merging it one bundle
+      earlier can shrink a gap that was previously sufficient). Once a
+      branch/jump is placed -- alone or joined -- scanning stops; nothing
+      can ever follow it in the same bundle.
     - An ALU/MEM-class candidate joins the bundle being built iff: the
       bundle isn't already full (<=4 slots), it has no RAW/WAR/WAW
       register conflict against anything already placed in this bundle
@@ -120,10 +128,19 @@ def pack(instructions: List[Instruction]) -> List[Bundle]:
         chosen: List[Instruction] = []
         for candidate in window:
             if candidate.is_branch_or_jump:
-                if chosen:
-                    break  # branch must be alone; can't join a non-empty bundle
+                if candidate.is_branch_target:
+                    if chosen:
+                        break  # must land in slot 0 -> close this bundle first, try again next window
+                    chosen.append(candidate)
+                    break
+                if len(chosen) >= SLOTS_PER_BUNDLE:
+                    break
+                if has_bundle_conflict(candidate, chosen):
+                    break
+                if violates_latency(candidate, last_writer, bundle_idx):
+                    break
                 chosen.append(candidate)
-                break  # lone-branch bundle is complete after exactly 1 instruction
+                break  # nothing may ever follow a branch/jump in its own bundle
             # ALU/MEM-class candidate
             if len(chosen) >= SLOTS_PER_BUNDLE:
                 break
