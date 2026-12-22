@@ -1567,3 +1567,24 @@ both gets a short entry here plus the full writeup there.
   path from any other file, but kept and are being rewritten in place
   (see below) rather than removed, since they're the authoritative
   source material `SPEC.md` was synthesized from.
+- **[CHANGE]** Rewrote all 8 `spec/*.pdf` chapters (00 top-level through
+  07 branch/return prediction) from scratch. The previous versions were
+  generated 2026-11-29, against the Phase-1-frozen design, and had not
+  tracked any of the architecture changes made since (the real IMEM, the
+  register and memory same-bundle WAR/WAW relaxations, the Return-
+  Address Stack, the two memory-boundary wraparound fixes). The new
+  versions describe only the current, final design, in direct present-
+  tense declarative prose, with no changelog language ("was," "updated,"
+  "superseded," bug-ID references) -- that history stays in this log and
+  in `SPEC.md`'s own Resolved section, which is intentionally left in its
+  existing narrative form and was not touched here. Content is sourced
+  from `SPEC.md` plus this session's own findings, reorganized per-
+  chapter with added `Overview`/`Interface` framing; two findings get a
+  first formal write-up here that previously existed only in `SPEC.md`
+  prose or this log: the loop-carried-dependency structural guarantee
+  (06, "Loop-Carried Dependencies") and the full Return-Address-Stack
+  mechanism with its measured 588/588 precision (07, Sections 4-5).
+  Generated with `reportlab` via a one-off authoring script
+  (`local/gen_spec_pdfs.py` + `local/spec_content.py`, not tracked --
+  kept alongside the other local-only material from the cleanup above in
+  case the chapters need a further pass later).
